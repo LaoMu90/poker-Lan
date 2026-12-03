@@ -1,0 +1,18 @@
+{
+  "name": "Cafe Poker",
+  "short_name": "Cafe Poker",
+  "description": "Texas Hold'em Poker Online chơi cùng bạn bè trên iPhone, Android và máy tính",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070B09",
+  "theme_color": "#070B09",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

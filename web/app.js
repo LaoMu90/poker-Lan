@@ -1,0 +1,1684 @@
+import { PokerGameEngine, STAGE_LABELS, formatChips, parseCardCode } from "./engine.js";
+import { OnlineFirebaseService, generateRoomCode, sha256Hex } from "./firestore-sync.js";
+
+const PLAYER_NAME_KEY = "cafe_poker_web_player_name_v1";
+const QUICK_CHATS = ["Chơi đẹp!", "All-in thôi!", "Đợi mình nghĩ xíu", "May quá!", "Ván tiếp nào!"];
+
+function esc(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+class CafePokerWebApp {
+  constructor(rootEl) {
+    this.root = rootEl;
+    this.service = new OnlineFirebaseService();
+
+    const params = new URLSearchParams(window.location.search);
+    const inviteRoomCode = (params.get("room") || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+
+    this.state = {
+      authReady: false,
+      user: null,
+      screen: "AUTH", // AUTH | HUB | CREATE | LOBBY | TABLE
+      savedPlayerName: localStorage.getItem(PLAYER_NAME_KEY) || "",
+      inviteRoomCode,
+      openRooms: [],
+      isLoadingRooms: true,
+      isBusy: false,
+      isHost: false,
+      snapshot: null,
+      chatMessages: [],
+      isChatOpen: false,
+      unreadChatCount: 0,
+      chatToast: null,
+      errorMessage: null,
+      toastMessage: null,
+      modal: null, // { type: 'join_code' | 'join_room' | 'chip_req', data?: ... }
+      raiseSliderValue: 0,
+      createForm: {
+        playerName: localStorage.getItem(PLAYER_NAME_KEY) || "",
+        roomName: "Cafe Poker Online",
+        password: "",
+        startingChips: 2000,
+        turnTimeoutSeconds: 30
+      }
+    };
+
+    // Host/Client runtime state
+    this.hostEngine = null;
+    this.hostPasswordHash = "";
+    this.activeRoomId = null;
+    this.activeHostUid = null;
+    this.currentMemberUids = [];
+    this.processedCmdIds = new Set();
+    this.lastSyncedHandNumber = -1;
+    this.seenMessageIds = new Set();
+    this.initialMsgsLoaded = false;
+
+    this.unsubOpenRooms = null;
+    this.unsubHostCmds = null;
+    this.unsubRoom = null;
+    this.unsubPrivateHand = null;
+    this.unsubMessages = null;
+    this.hostTimerInterval = null;
+    this.toastTimer = null;
+    this.chatToastTimer = null;
+    this.latestClientRoomDoc = null;
+    this.latestClientPrivateHand = null;
+    this.hostSyncQueue = Promise.resolve();
+
+    this.init();
+  }
+
+  async init() {
+    this.render();
+    const redirectErr = await this.service.handleRedirectOnLoad();
+    if (redirectErr) {
+      this.state.errorMessage = redirectErr;
+    }
+
+    this.service.subscribeAuth((user) => {
+      this.state.authReady = true;
+      this.state.user = user;
+      if (!user) {
+        this.tearDownSession(false);
+        this.unsubOpenRooms?.();
+        this.unsubOpenRooms = null;
+        this.state.screen = "AUTH";
+        this.state.openRooms = [];
+        this.render();
+      } else {
+        if (!this.state.savedPlayerName) {
+          this.state.savedPlayerName = (user.displayName || "Người chơi").slice(0, 20);
+        }
+        if (!this.state.createForm.playerName) {
+          this.state.createForm.playerName = this.state.savedPlayerName;
+        }
+        if (this.state.screen === "AUTH") {
+          this.state.screen = "HUB";
+          if (this.state.inviteRoomCode) {
+            this.state.modal = { type: "join_code", roomCode: this.state.inviteRoomCode };
+            this.state.inviteRoomCode = "";
+          }
+        }
+        this.startObservingOpenRooms();
+        this.render();
+      }
+    });
+
+    window.addEventListener("beforeunload", () => {
+      if (this.activeRoomId && this.state.isHost) {
+        this.service.closeRoom(this.activeRoomId).catch(() => {});
+      }
+    });
+  }
+
+  showToast(msg) {
+    this.state.toastMessage = msg;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.state.toastMessage = null;
+      this.render();
+    }, 3400);
+    this.render();
+  }
+
+  showChatToast(msg) {
+    this.state.chatToast = msg;
+    clearTimeout(this.chatToastTimer);
+    this.chatToastTimer = setTimeout(() => {
+      this.state.chatToast = null;
+      this.render();
+    }, 3600);
+    this.render();
+  }
+
+  startObservingOpenRooms() {
+    this.unsubOpenRooms?.();
+    this.state.isLoadingRooms = true;
+    this.unsubOpenRooms = this.service.observeOpenRooms(
+      (rooms) => {
+        this.state.openRooms = rooms;
+        this.state.isLoadingRooms = false;
+        this.render();
+      },
+      (err) => {
+        this.state.isLoadingRooms = false;
+        this.state.errorMessage = `Lỗi tải danh sách phòng: ${err?.message || "Kiểm tra kết nối mạng."}`;
+        this.render();
+      }
+    );
+  }
+
+  async handleGoogleSignIn() {
+    this.state.isBusy = true;
+    this.state.errorMessage = null;
+    this.render();
+    const res = await this.service.signInGoogle();
+    this.state.isBusy = false;
+    if (!res.ok && !res.cancelled) {
+      this.state.errorMessage = res.error;
+    }
+    this.render();
+  }
+
+  async handleSignOut() {
+    await this.tearDownSession(true);
+    this.unsubOpenRooms?.();
+    this.unsubOpenRooms = null;
+    await this.service.signOutUser();
+  }
+
+  // --- Host Room Creation ---
+  async createOnlineRoom() {
+    const f = this.state.createForm;
+    const cleanName = String(f.playerName || "").trim().slice(0, 20) || this.state.savedPlayerName || "Chủ Bàn";
+    const cleanRoom = String(f.roomName || "").trim().slice(0, 28) || "Cafe Poker Online";
+    const safeChips = Math.max(100, Math.min(1000000, Math.floor(Number(f.startingChips) || 2000)));
+    const safeTimer = Math.max(10, Math.min(90, Math.floor(Number(f.turnTimeoutSeconds) || 30)));
+    const password = String(f.password || "").trim();
+
+    this.state.isBusy = true;
+    this.state.errorMessage = null;
+    this.render();
+
+    localStorage.setItem(PLAYER_NAME_KEY, cleanName);
+    this.state.savedPlayerName = cleanName;
+
+    try {
+      await this.tearDownSession(false);
+      const uid = this.service.requireUid();
+      const roomCode = generateRoomCode(6);
+      const pwdHash = await sha256Hex(password);
+
+      const engine = new PokerGameEngine(roomCode, {
+        roomName: cleanRoom,
+        password,
+        startingChips: safeChips,
+        turnTimeoutSeconds: safeTimer,
+        maxPlayers: 8
+      });
+      engine.addPlayer(uid, cleanName, true);
+
+      const publicSnap = engine.buildPublicSnapshot();
+      const members = engine.getMemberIds();
+
+      await this.service.createRoom({
+        roomId: roomCode,
+        hostName: cleanName,
+        passwordRequired: Boolean(password),
+        passwordHash: pwdHash,
+        memberUids: members,
+        snapshot: publicSnap
+      });
+
+      this.hostEngine = engine;
+      this.hostPasswordHash = pwdHash;
+      this.activeRoomId = roomCode;
+      this.activeHostUid = uid;
+      this.currentMemberUids = members;
+      this.lastSyncedHandNumber = 0;
+      this.processedCmdIds.clear();
+
+      this.state.isHost = true;
+      this.state.isBusy = false;
+      this.state.snapshot = engine.buildSnapshotForPlayer(uid);
+      this.state.screen = "LOBBY";
+      this.state.chatMessages = [];
+      this.state.unreadChatCount = 0;
+
+      this.startHostCommandListener(roomCode);
+      this.startMessagesListener(roomCode);
+      this.startHostTimerLoop(roomCode);
+      this.postSystemMessage(roomCode, `${cleanName} đã tạo phòng Online (${roomCode}).`);
+      this.showToast(`Đã tạo phòng Online! Mã phòng: ${roomCode}`);
+    } catch (err) {
+      this.state.isBusy = false;
+      this.state.errorMessage = `Không thể tạo phòng: ${err?.message || "Vui lòng thử lại."}`;
+      this.render();
+    }
+  }
+
+  // --- Client Room Join ---
+  async joinOnlineRoom(rawCode, playerName, password) {
+    const roomCode = String(rawCode || "").trim().toUpperCase();
+    const cleanName = String(playerName || "").trim().slice(0, 20) || this.state.savedPlayerName || "Người chơi";
+    if (roomCode.length < 4) {
+      this.state.errorMessage = "Vui lòng nhập mã phòng hợp lệ.";
+      this.render();
+      return;
+    }
+
+    this.state.isBusy = true;
+    this.state.errorMessage = null;
+    this.state.modal = null;
+    this.render();
+
+    localStorage.setItem(PLAYER_NAME_KEY, cleanName);
+    this.state.savedPlayerName = cleanName;
+
+    try {
+      const roomDoc = await this.service.getRoom(roomCode);
+      if (!roomDoc) {
+        throw new Error(`Không tìm thấy phòng với mã "${roomCode}".`);
+      }
+      if (roomDoc.status === "CLOSED") {
+        throw new Error("Phòng này đã đóng.");
+      }
+      if (roomDoc.snapshot.isLocked || roomDoc.status !== "OPEN") {
+        throw new Error("Phòng đã khóa vì ván đấu đang diễn ra.");
+      }
+      if (roomDoc.snapshot.players.length >= roomDoc.snapshot.maxPlayers) {
+        throw new Error(`Phòng đã đủ ${roomDoc.snapshot.maxPlayers} người chơi.`);
+      }
+
+      const pwdHash = await sha256Hex(password);
+      if (roomDoc.passwordRequired && pwdHash !== roomDoc.passwordHash) {
+        throw new Error("Mật khẩu phòng không chính xác.");
+      }
+
+      await this.tearDownSession(false);
+
+      const cmdId = await this.service.submitCommand({
+        roomId: roomCode,
+        hostUid: roomDoc.hostUid,
+        senderName: cleanName,
+        commandType: "JOIN",
+        passwordHash: pwdHash
+      });
+
+      const resolved = await this.service.waitForCommandResolution(roomCode, cmdId, 12000);
+      if (!resolved) {
+        throw new Error("Chủ phòng không phản hồi. Hãy thử lại hoặc chọn phòng khác.");
+      }
+      if (resolved.status !== "ACCEPTED") {
+        throw new Error(resolved.responseMessage || "Không thể vào phòng.");
+      }
+
+      const uid = this.service.requireUid();
+      this.activeRoomId = roomCode;
+      this.activeHostUid = roomDoc.hostUid;
+      this.currentMemberUids = [...new Set([...roomDoc.memberUids, uid])];
+      this.state.isHost = false;
+      this.state.isBusy = false;
+      this.state.chatMessages = [];
+      this.state.unreadChatCount = 0;
+
+      this.startClientSyncListeners(roomCode);
+      this.startMessagesListener(roomCode);
+      this.showToast(`Đã vào phòng ${roomDoc.snapshot.roomName}!`);
+    } catch (err) {
+      this.state.isBusy = false;
+      this.state.errorMessage = err?.message || "Không thể tham gia phòng.";
+      this.render();
+    }
+  }
+
+  // --- Host Listeners & Engine Sync ---
+  enqueueHostOp(fn) {
+    this.hostSyncQueue = this.hostSyncQueue.then(fn).catch((err) => {
+      this.state.errorMessage = err?.message || "Lỗi đồng bộ phòng.";
+      this.render();
+    });
+    return this.hostSyncQueue;
+  }
+
+  startHostCommandListener(roomId) {
+    this.unsubHostCmds?.();
+    this.unsubHostCmds = this.service.observeHostCommands(
+      roomId,
+      (pending) => {
+        for (const cmd of pending) {
+          if (!this.processedCmdIds.has(cmd.id)) {
+            this.processedCmdIds.add(cmd.id);
+            this.enqueueHostOp(() => this.processIncomingCommand(roomId, cmd));
+          }
+        }
+      },
+      (err) => {
+        this.state.errorMessage = `Lỗi nhận lệnh Online: ${err?.message || ""}`;
+        this.render();
+      }
+    );
+  }
+
+  async processIncomingCommand(roomId, cmd) {
+    const engine = this.hostEngine;
+    if (!engine) return;
+
+    let accepted = false;
+    let responseMsg = "";
+    let announcement = null;
+    let syncMembers = false;
+    let forcePrivateSync = false;
+
+    if (cmd.commandType === "JOIN") {
+      if (engine.hasPlayer(cmd.senderUid)) {
+        accepted = true;
+        responseMsg = "Đã ở trong phòng.";
+      } else if (this.hostPasswordHash && cmd.passwordHash !== this.hostPasswordHash) {
+        accepted = false;
+        responseMsg = "Mật khẩu phòng không chính xác.";
+      } else {
+        const res = engine.addPlayer(cmd.senderUid, cmd.senderName, false);
+        accepted = res.accepted;
+        responseMsg = res.accepted ? "Đã tham gia phòng." : res.errorMessage || "Không thể vào phòng.";
+        announcement = res.systemAnnouncement;
+        syncMembers = res.accepted;
+      }
+    } else if (cmd.commandType === "ACTION") {
+      const prevHand = engine.handNumber;
+      const res = engine.applyAction(cmd.senderUid, cmd.actionName, cmd.amount > 0 ? cmd.amount : null);
+      accepted = res.accepted;
+      responseMsg = res.accepted ? "OK" : res.errorMessage || "Không thể thực hiện.";
+      announcement = res.systemAnnouncement;
+      forcePrivateSync = engine.handNumber !== prevHand;
+    } else if (cmd.commandType === "CHIP_REQ") {
+      const res = engine.submitChipRequest(cmd.senderUid, cmd.amount, cmd.note);
+      accepted = res.accepted;
+      responseMsg = res.accepted ? "Đã gửi yêu cầu thêm chip." : res.errorMessage || "Yêu cầu không hợp lệ.";
+      announcement = res.systemAnnouncement;
+    } else if (cmd.commandType === "LEAVE") {
+      const res = engine.removeOrDisconnectPlayer(cmd.senderUid);
+      accepted = true;
+      responseMsg = "Đã rời phòng.";
+      announcement = res.systemAnnouncement;
+    } else {
+      accepted = false;
+      responseMsg = "Lệnh không hỗ trợ.";
+    }
+
+    if (accepted) {
+      await this.syncHostState(roomId, forcePrivateSync);
+    }
+    await this.service.resolveCommand(roomId, cmd.id, accepted, responseMsg);
+    if (syncMembers) {
+      await this.service.syncExistingMessagesMembers(roomId, this.currentMemberUids);
+    }
+    if (announcement) {
+      await this.postSystemMessage(roomId, announcement);
+    }
+  }
+
+  startHostTimerLoop(roomId) {
+    clearInterval(this.hostTimerInterval);
+    let ticks = 0;
+    this.hostTimerInterval = setInterval(() => {
+      if (!this.hostEngine || !this.activeRoomId) return;
+      const st = this.hostEngine.stage;
+      if (st !== "PREFLOP" && st !== "FLOP" && st !== "TURN" && st !== "RIVER") return;
+
+      this.enqueueHostOp(async () => {
+        if (!this.hostEngine) return;
+        const res = this.hostEngine.onTimerTick();
+        const uid = this.service.currentUser?.uid || "";
+        const view = this.hostEngine.buildSnapshotForPlayer(uid);
+        this.state.snapshot = view;
+        this.state.screen = view.stage === "LOBBY" ? "LOBBY" : "TABLE";
+        this.render();
+
+        ticks++;
+        const urgent = view.turnRemainingSeconds <= 5;
+        if (res) {
+          ticks = 0;
+          await this.syncHostState(roomId, false);
+          if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
+        } else if (urgent || ticks >= 3) {
+          ticks = 0;
+          await this.syncHostState(roomId, false);
+        }
+      });
+    }, 1000);
+  }
+
+  async syncHostState(roomId, forcePrivateHands) {
+    const engine = this.hostEngine;
+    if (!engine) return;
+    const uid = this.service.requireUid();
+    const members = engine.getMemberIds();
+    this.currentMemberUids = members;
+
+    const needsPrivate = forcePrivateHands || (engine.handNumber > 0 && engine.handNumber !== this.lastSyncedHandNumber);
+    if (needsPrivate) {
+      this.lastSyncedHandNumber = engine.handNumber;
+      await Promise.all(
+        members.map((mUid) =>
+          this.service.writePrivateHand(roomId, mUid, engine.handNumber, engine.getPlayerHoleCardCodes(mUid))
+        )
+      );
+    }
+
+    const publicSnap = engine.buildPublicSnapshot();
+    const status = engine.isLocked || engine.stage !== "LOBBY" ? "PLAYING" : "OPEN";
+    await this.service.updateRoomState({ roomId, status, memberUids: members, snapshot: publicSnap });
+
+    const hostView = engine.buildSnapshotForPlayer(uid);
+    this.state.snapshot = hostView;
+    this.state.screen = hostView.stage === "LOBBY" ? "LOBBY" : "TABLE";
+    this._syncDefaultRaiseSlider(hostView);
+    this.render();
+  }
+
+  // --- Client Listeners ---
+  startClientSyncListeners(roomId) {
+    this.unsubRoom?.();
+    this.unsubPrivateHand?.();
+    this.latestClientRoomDoc = null;
+    this.latestClientPrivateHand = null;
+    const uid = this.service.requireUid();
+
+    const applyMerge = () => {
+      const roomDoc = this.latestClientRoomDoc;
+      if (!roomDoc) return;
+      if (roomDoc.status === "CLOSED") {
+        this.tearDownSession(false);
+        this.state.screen = "HUB";
+        this.state.snapshot = null;
+        this.state.isChatOpen = false;
+        this.showToast("Chủ phòng đã đóng bàn chơi Online.");
+        return;
+      }
+
+      this.activeHostUid = roomDoc.hostUid;
+      this.currentMemberUids = roomDoc.memberUids;
+      const priv = this.latestClientPrivateHand;
+
+      const mergedPlayers = roomDoc.snapshot.players.map((p) => {
+        if (
+          p.id === uid &&
+          p.visibleCards.length === 0 &&
+          priv &&
+          priv.handNumber === roomDoc.snapshot.handNumber &&
+          priv.cards.length > 0
+        ) {
+          return { ...p, visibleCards: priv.cards };
+        }
+        return p;
+      });
+
+      const merged = { ...roomDoc.snapshot, players: mergedPlayers, selfPlayerId: uid };
+      this.state.snapshot = merged;
+      this.state.screen = merged.stage === "LOBBY" ? "LOBBY" : "TABLE";
+      this._syncDefaultRaiseSlider(merged);
+      this.render();
+    };
+
+    this.unsubRoom = this.service.observeRoom(
+      roomId,
+      (doc) => {
+        if (!doc) {
+          this.tearDownSession(false);
+          this.state.screen = "HUB";
+          this.state.snapshot = null;
+          this.showToast("Phòng chơi không còn tồn tại.");
+          return;
+        }
+        this.latestClientRoomDoc = doc;
+        applyMerge();
+      },
+      (err) => {
+        this.state.errorMessage = `Mất đồng bộ bàn chơi: ${err?.message || ""}`;
+        this.render();
+      }
+    );
+
+    this.unsubPrivateHand = this.service.observePrivateHand(
+      roomId,
+      uid,
+      (hand) => {
+        this.latestClientPrivateHand = hand;
+        applyMerge();
+      },
+      () => {}
+    );
+  }
+
+  startMessagesListener(roomId) {
+    this.unsubMessages?.();
+    this.seenMessageIds.clear();
+    this.initialMsgsLoaded = false;
+    const uid = this.service.requireUid();
+
+    this.unsubMessages = this.service.observeMessages(
+      roomId,
+      (msgs) => {
+        const newOnes = msgs.filter((m) => !this.seenMessageIds.has(m.id));
+        msgs.forEach((m) => this.seenMessageIds.add(m.id));
+
+        if (this.initialMsgsLoaded && !this.state.isChatOpen) {
+          const unreadAdd = newOnes.filter((m) => !m.isSystem && m.senderId !== uid).length;
+          this.state.unreadChatCount += unreadAdd;
+          const latest = [...newOnes].reverse().find((m) => !m.isSystem && m.senderId !== uid);
+          if (latest) this.showChatToast(latest);
+        }
+        this.initialMsgsLoaded = true;
+        this.state.chatMessages = msgs.slice(-120);
+        this.render();
+      },
+      () => {}
+    );
+  }
+
+  _syncDefaultRaiseSlider(snap) {
+    const self = snap.players.find((p) => p.id === snap.selfPlayerId);
+    if (!self) return;
+    const maxTotal = self.currentBet + self.chips;
+    const minTarget = Math.min(
+      snap.currentBet === 0 ? snap.bigBlind : snap.currentBet + snap.minRaiseIncrement,
+      maxTotal
+    );
+    if (this.state.raiseSliderValue < minTarget || this.state.raiseSliderValue > maxTotal) {
+      this.state.raiseSliderValue = minTarget;
+    }
+  }
+
+  // --- User Game Actions ---
+  hostStartGame() {
+    if (!this.state.isHost || !this.activeRoomId) return;
+    const roomId = this.activeRoomId;
+    this.enqueueHostOp(async () => {
+      const res = this.hostEngine.startGame();
+      if (!res.accepted) {
+        this.state.errorMessage = res.errorMessage;
+        this.render();
+        return;
+      }
+      await this.syncHostState(roomId, true);
+      if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
+    });
+  }
+
+  sendAction(action, raiseTo = null) {
+    const roomId = this.activeRoomId;
+    if (!roomId) return;
+    if (this.state.isHost) {
+      const uid = this.service.requireUid();
+      this.enqueueHostOp(async () => {
+        const prevHand = this.hostEngine.handNumber;
+        const res = this.hostEngine.applyAction(uid, action, raiseTo);
+        if (!res.accepted) {
+          this.showToast(res.errorMessage || "Không thể thực hiện.");
+          return;
+        }
+        await this.syncHostState(roomId, this.hostEngine.handNumber !== prevHand);
+        if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
+      });
+    } else {
+      this.service
+        .submitCommand({
+          roomId,
+          hostUid: this.activeHostUid,
+          senderName: this.state.savedPlayerName,
+          commandType: "ACTION",
+          actionName: action,
+          amount: raiseTo || 0
+        })
+        .catch((err) => this.showToast(`Gửi lệnh thất bại: ${err?.message || "Lỗi mạng"}`));
+    }
+  }
+
+  hostDealNextHand() {
+    if (!this.state.isHost || !this.activeRoomId) return;
+    const roomId = this.activeRoomId;
+    this.enqueueHostOp(async () => {
+      const res = this.hostEngine.dealNextHand();
+      if (!res.accepted) {
+        this.showToast(res.errorMessage || "Chưa thể chia ván mới.");
+        return;
+      }
+      await this.syncHostState(roomId, true);
+      if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
+    });
+  }
+
+  hostResetMatch() {
+    if (!this.state.isHost || !this.activeRoomId) return;
+    const roomId = this.activeRoomId;
+    this.enqueueHostOp(async () => {
+      const res = this.hostEngine.resetMatch();
+      if (!res.accepted) {
+        this.showToast(res.errorMessage || "Không thể chơi lại.");
+        return;
+      }
+      await this.syncHostState(roomId, true);
+      if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
+    });
+  }
+
+  submitChipTopUp(amount, note) {
+    const roomId = this.activeRoomId;
+    if (!roomId) return;
+    const amt = Math.max(10, Math.min(1000000, Math.floor(Number(amount) || 0)));
+    this.state.modal = null;
+
+    if (this.state.isHost) {
+      const uid = this.service.requireUid();
+      this.enqueueHostOp(async () => {
+        const res = this.hostEngine.hostAddChipsDirect(uid, amt);
+        if (!res.accepted) {
+          this.showToast(res.errorMessage || "Số chip không hợp lệ.");
+          return;
+        }
+        await this.syncHostState(roomId, false);
+        if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
+        this.showToast(`Đã cộng +${formatChips(amt)} chip vào tài khoản của bạn.`);
+      });
+    } else {
+      this.service
+        .submitCommand({
+          roomId,
+          hostUid: this.activeHostUid,
+          senderName: this.state.savedPlayerName,
+          commandType: "CHIP_REQ",
+          amount: amt,
+          note: String(note || "").trim().slice(0, 80)
+        })
+        .then(() => this.showToast(`Đã gửi yêu cầu thêm ${formatChips(amt)} chip đến chủ phòng.`))
+        .catch((err) => this.showToast(`Gửi yêu cầu thất bại: ${err?.message || "Lỗi mạng"}`));
+    }
+    this.render();
+  }
+
+  hostResolveChipRequest(reqId, approved) {
+    if (!this.state.isHost || !this.activeRoomId) return;
+    const roomId = this.activeRoomId;
+    this.enqueueHostOp(async () => {
+      const res = this.hostEngine.resolveChipRequest(reqId, approved);
+      if (!res.accepted) {
+        this.showToast(res.errorMessage || "Yêu cầu không còn tồn tại.");
+        return;
+      }
+      await this.syncHostState(roomId, false);
+      if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
+    });
+  }
+
+  sendChat(text) {
+    const clean = String(text || "").trim();
+    if (!clean || !this.activeRoomId || !this.activeHostUid) return;
+    const snap = this.state.snapshot;
+    const selfName = snap?.players.find((p) => p.id === snap.selfPlayerId)?.name || this.state.savedPlayerName;
+    this.service
+      .sendMessage({
+        roomId: this.activeRoomId,
+        hostUid: this.activeHostUid,
+        senderName: selfName,
+        text: clean,
+        memberUids: this.currentMemberUids,
+        systemMessage: false
+      })
+      .catch(() => {});
+  }
+
+  async postSystemMessage(roomId, text) {
+    if (!this.activeHostUid) return;
+    try {
+      await this.service.sendMessage({
+        roomId,
+        hostUid: this.activeHostUid,
+        senderName: "Hệ thống",
+        text,
+        memberUids: this.currentMemberUids,
+        systemMessage: true
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  async leaveOrCloseRoom() {
+    await this.tearDownSession(true);
+    this.state.screen = "HUB";
+    this.state.snapshot = null;
+    this.state.isHost = false;
+    this.state.isChatOpen = false;
+    this.state.chatMessages = [];
+    this.state.unreadChatCount = 0;
+    this.state.errorMessage = null;
+    this.render();
+  }
+
+  async tearDownSession(notifyRemote) {
+    this.unsubHostCmds?.();
+    this.unsubHostCmds = null;
+    this.unsubRoom?.();
+    this.unsubRoom = null;
+    this.unsubPrivateHand?.();
+    this.unsubPrivateHand = null;
+    this.unsubMessages?.();
+    this.unsubMessages = null;
+    clearInterval(this.hostTimerInterval);
+    this.hostTimerInterval = null;
+
+    const roomId = this.activeRoomId;
+    const hostUid = this.activeHostUid;
+    const wasHost = this.state.isHost;
+
+    this.activeRoomId = null;
+    this.activeHostUid = null;
+    this.hostEngine = null;
+    this.hostPasswordHash = "";
+    this.lastSyncedHandNumber = -1;
+    this.processedCmdIds.clear();
+
+    if (notifyRemote && roomId) {
+      try {
+        if (wasHost) {
+          await this.service.closeRoom(roomId);
+        } else if (hostUid) {
+          await this.service.submitCommand({
+            roomId,
+            hostUid,
+            senderName: this.state.savedPlayerName,
+            commandType: "LEAVE"
+          });
+        }
+      } catch {
+        // ignore network error on teardown
+      }
+    }
+  }
+
+  // --- Rendering ---
+  renderCardHtml(code, sizeClass = "") {
+    const parsed = parseCardCode(code);
+    if (!parsed) return `<div class="card-placeholder"></div>`;
+    const redClass = parsed.suit.isRed ? "red" : "";
+    return `
+      <div class="playing-card ${sizeClass} ${redClass}">
+        <div class="card-top">${esc(parsed.rank.display)}</div>
+        <div class="card-mid">${esc(parsed.suit.symbol)}</div>
+      </div>
+    `;
+  }
+
+  renderAuthScreen() {
+    const errHtml = this.state.errorMessage
+      ? `<div class="alert-error">${esc(this.state.errorMessage)}</div>`
+      : "";
+    return `
+      <div class="container">
+        <div class="hero-box">
+          <img src="./hero.jpg" alt="Cafe Poker" onerror="this.style.display='none'" />
+          <div class="hero-overlay">
+            <h1 class="brand-title">Cafe Poker</h1>
+            <p class="brand-sub">Texas Hold'em Online • Chơi chung trên iPhone, Android &amp; PC</p>
+          </div>
+        </div>
+
+        <div class="card felt col">
+          <div>
+            <h2 style="margin:0 0 6px;color:var(--gold);font-size:1.2rem;">Chơi Online từ xa (0đ)</h2>
+            <p style="margin:0;color:var(--muted);font-size:0.9rem;line-height:1.5;">
+              Kết nối trực tiếp cùng bàn với ứng dụng Cafe Poker trên Android &amp; iPhone qua 4G, 5G hoặc khác Wi-Fi.
+            </p>
+          </div>
+
+          <div class="col" style="gap:8px;font-size:0.86rem;color:var(--text);">
+            <div>🌐 Tạo mã phòng 6 ký tự hoặc gửi link mời trực tiếp</div>
+            <div>🃏 Chia bài tẩy 2 lá bảo mật riêng từng người chơi</div>
+            <div>🪙 Xin thêm chip giữa ván có chủ phòng duyệt ngay</div>
+            <div>🏆 Hiển thị người thắng cho cả bàn &amp; trò chuyện trực tiếp</div>
+          </div>
+
+          ${errHtml}
+
+          <button class="btn btn-gold btn-full" id="btn-google-signin" ${!this.state.authReady || this.state.isBusy ? "disabled" : ""}>
+            ${!this.state.authReady ? "Đang khởi tạo..." : this.state.isBusy ? "Đang đăng nhập..." : "Đăng nhập bằng Google"}
+          </button>
+
+          <div class="ios-tip">
+            📱 <strong>Mẹo cho iPhone:</strong> Mở bằng Safari → nhấn nút <strong>Chia sẻ (↑)</strong> → chọn <strong>Thêm vào Màn hình chính</strong> để dùng toàn màn hình như ứng dụng thật!
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  renderHubScreen() {
+    const user = this.state.user;
+    const errHtml = this.state.errorMessage ? `<div class="alert-error">${esc(this.state.errorMessage)}</div>` : "";
+    const roomsHtml = this.state.isLoadingRooms
+      ? `<div class="card" style="text-align:center;color:var(--muted);">Đang tải danh sách phòng Online...</div>`
+      : this.state.openRooms.length === 0
+      ? `<div class="card" style="text-align:center;padding:28px 18px;">
+           <div style="font-size:2rem;margin-bottom:8px;">☕🃏</div>
+           <div style="font-weight:700;margin-bottom:6px;">Chưa có phòng Online nào đang mở</div>
+           <div style="font-size:0.86rem;color:var(--muted);">Nhấn "Tạo phòng" để mở bàn mới và gửi mã 6 ký tự cho bạn bè trên iPhone hoặc Android.</div>
+         </div>`
+      : this.state.openRooms
+          .map(
+            (r) => `
+          <button class="room-card" data-join-room="${esc(r.roomId)}">
+            <div class="row-between">
+              <div>
+                <div style="font-weight:700;color:var(--gold);font-size:1.02rem;">${esc(r.roomName)}</div>
+                <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">Chủ phòng: ${esc(r.hostName)}</div>
+              </div>
+              <span class="pill mint mono">#${esc(r.roomId)}</span>
+            </div>
+            <div class="row" style="flex-wrap:wrap;gap:6px;">
+              <span class="pill mono">👤 ${r.playerCount}/${r.maxPlayers}</span>
+              <span class="pill mono">🪙 ${formatChips(r.startingChips)}</span>
+              <span class="pill mono">⏱ ${r.turnTimeoutSeconds}s</span>
+              <span class="pill ${r.passwordRequired ? "gold" : ""}">${r.passwordRequired ? "🔒 Mật khẩu" : "🔓 Mở"}</span>
+            </div>
+          </button>
+        `
+          )
+          .join("");
+
+    return `
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1>Cafe Poker Online</h1>
+          <span>${esc(user?.email || user?.displayName || "")}</span>
+        </div>
+        <div class="topbar-actions">
+          <button class="icon-btn danger" id="btn-signout" title="Đăng xuất">Thoát</button>
+        </div>
+      </header>
+      <div class="container col">
+        ${errHtml}
+        <div class="grid-2">
+          <button class="btn btn-gold" id="btn-open-create" ${this.state.isBusy ? "disabled" : ""}>+ Tạo phòng</button>
+          <button class="btn btn-outline-mint" id="btn-open-join-code" ${this.state.isBusy ? "disabled" : ""}>🔑 Nhập mã phòng</button>
+        </div>
+
+        <div class="row-between" style="margin-top:4px;">
+          <span style="font-size:0.88rem;color:var(--muted);font-weight:600;">
+            Phòng Online đang mở (${this.state.openRooms.length})
+          </span>
+          ${this.state.isBusy ? `<span class="pill gold">Đang kết nối...</span>` : ""}
+        </div>
+
+        <div class="col">${roomsHtml}</div>
+      </div>
+    `;
+  }
+
+  renderCreateScreen() {
+    const f = this.state.createForm;
+    const parsedChips = Math.max(100, Math.min(1000000, Math.floor(Number(f.startingChips) || 2000)));
+    const sb = Math.max(5, Math.floor(parsedChips / 100));
+    const bb = sb * 2;
+    const errHtml = this.state.errorMessage ? `<div class="alert-error">${esc(this.state.errorMessage)}</div>` : "";
+    const chipPresets = [1000, 2000, 5000, 10000];
+    const timerPresets = [15, 20, 30, 45, 60];
+
+    return `
+      <header class="topbar">
+        <div class="row">
+          <button class="icon-btn" id="btn-back-hub">←</button>
+          <div class="topbar-title">
+            <h1>Tạo phòng Online</h1>
+            <span>Tự động tạo mã phòng 6 ký tự</span>
+          </div>
+        </div>
+      </header>
+      <div class="container col">
+        ${errHtml}
+        <div class="card col">
+          <div class="field">
+            <label for="inp-player-name">Tên hiển thị của bạn</label>
+            <input class="input" id="inp-player-name" maxlength="20" value="${esc(f.playerName)}" placeholder="Nhập tên của bạn..." />
+          </div>
+          <div class="field">
+            <label for="inp-room-name">Tên phòng</label>
+            <input class="input" id="inp-room-name" maxlength="28" value="${esc(f.roomName)}" placeholder="VD: Bàn Cafe Tối Nay" />
+          </div>
+          <div class="field">
+            <label for="inp-room-pwd">Mật khẩu phòng (để trống nếu mở)</label>
+            <input class="input" id="inp-room-pwd" type="password" maxlength="24" value="${esc(f.password)}" placeholder="Không bắt buộc" />
+          </div>
+        </div>
+
+        <div class="card col">
+          <div class="row-between">
+            <strong style="font-size:0.95rem;">🪙 Số chip bắt đầu</strong>
+            <span class="pill mint mono">SB ${sb} / BB ${bb}</span>
+          </div>
+          <div class="chip-presets">
+            ${chipPresets
+              .map(
+                (v) =>
+                  `<button type="button" class="chip-btn ${parsedChips === v ? "active" : ""}" data-chip-preset="${v}">${formatChips(v)}</button>`
+              )
+              .join("")}
+          </div>
+          <input class="input mono" id="inp-starting-chips" type="number" min="100" max="1000000" value="${parsedChips}" />
+        </div>
+
+        <div class="card col">
+          <div class="row-between">
+            <strong style="font-size:0.95rem;">⏱ Thời gian đặt cược</strong>
+            <span class="pill gold mono">${f.turnTimeoutSeconds} giây / lượt</span>
+          </div>
+          <div class="chip-presets">
+            ${timerPresets
+              .map(
+                (s) =>
+                  `<button type="button" class="chip-btn ${f.turnTimeoutSeconds === s ? "active" : ""}" data-timer-preset="${s}">${s}s</button>`
+              )
+              .join("")}
+          </div>
+          <input type="range" id="inp-turn-timer" min="10" max="90" step="5" value="${f.turnTimeoutSeconds}" style="width:100%;accent-color:var(--gold);" />
+          <div style="font-size:0.8rem;color:var(--muted);">Hết thời gian suy nghĩ hệ thống sẽ tự động Xem bài hoặc Bỏ bài.</div>
+        </div>
+
+        <button class="btn btn-gold btn-full" id="btn-confirm-create" ${this.state.isBusy ? "disabled" : ""}>
+          ${this.state.isBusy ? "Đang tạo phòng..." : "🌐 Mở phòng Online"}
+        </button>
+      </div>
+    `;
+  }
+
+  renderLobbyScreen() {
+    const snap = this.state.snapshot;
+    if (!snap) return "";
+    const canStart = snap.players.length >= 2;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?room=${snap.roomId}`;
+
+    return `
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1>${esc(snap.roomName)}</h1>
+          <span>Phòng chờ Online • ${snap.players.length}/${snap.maxPlayers} người chơi</span>
+        </div>
+        <div class="topbar-actions">
+          <button class="icon-btn gold" id="btn-open-chat">
+            💬
+            ${this.state.unreadChatCount > 0 ? `<span class="badge-count">${this.state.unreadChatCount}</span>` : ""}
+          </button>
+          <button class="icon-btn danger" id="btn-leave-room">${this.state.isHost ? "Đóng" : "Rời"}</button>
+        </div>
+      </header>
+
+      <div class="container col">
+        <div class="card gold-border col">
+          <div class="row-between">
+            <div>
+              <div style="font-size:0.74rem;color:var(--muted);letter-spacing:0.6px;">MÃ PHÒNG ONLINE (GỬI BẠN BÈ)</div>
+              <div class="mono" style="font-size:1.55rem;font-weight:800;color:var(--mint);letter-spacing:2px;">${esc(snap.roomId)}</div>
+            </div>
+            <div class="row">
+              <button class="icon-btn gold" id="btn-copy-code">📋 Mã</button>
+              <button class="icon-btn gold" id="btn-copy-link" data-share-url="${esc(shareUrl)}">🔗 Link</button>
+            </div>
+          </div>
+
+          <div class="row" style="flex-wrap:wrap;gap:8px;">
+            <span class="pill mono">🪙 ${formatChips(snap.startingChips)}</span>
+            <span class="pill mono">SB/BB ${snap.smallBlind}/${snap.bigBlind}</span>
+            <span class="pill mono">⏱ ${snap.turnTimeoutSeconds}s</span>
+            <span class="pill ${snap.hasPassword ? "gold" : ""}">${snap.hasPassword ? "🔒 Có mật khẩu" : "🔓 Mở"}</span>
+          </div>
+        </div>
+
+        <div style="font-size:0.86rem;color:var(--muted);font-weight:600;">
+          Người chơi trong bàn (${snap.players.length}/${snap.maxPlayers})
+        </div>
+
+        <div class="col">
+          ${snap.players
+            .map((p) => {
+              const isSelf = p.id === snap.selfPlayerId;
+              return `
+                <div class="card" style="padding:12px 14px;margin:0;border-color:${isSelf ? "rgba(60,209,158,0.55)" : "var(--border-subtle)"};">
+                  <div class="row-between">
+                    <div class="row">
+                      <div style="width:38px;height:38px;border-radius:50%;background:${p.host ? "rgba(226,180,84,0.2)" : "var(--mint-bg)"};color:${p.host ? "var(--gold)" : "var(--mint)"};display:flex;align-items:center;justify-content:center;font-weight:800;">
+                        ${esc((p.name[0] || "P").toUpperCase())}
+                      </div>
+                      <div>
+                        <div class="row" style="gap:6px;">
+                          <strong>${esc(p.name)}</strong>
+                          ${p.host ? `<span class="pill gold">CHỦ PHÒNG</span>` : ""}
+                          ${isSelf ? `<span class="pill mint">BẠN</span>` : ""}
+                        </div>
+                        <div style="font-size:0.78rem;color:var(--muted);">Ghế #${p.seatIndex + 1} • Sẵn sàng</div>
+                      </div>
+                    </div>
+                    <div class="mono" style="color:var(--gold);font-weight:700;">${formatChips(p.chips)}</div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+
+        <div class="card" style="margin-top:8px;">
+          ${
+            this.state.isHost
+              ? `<div style="font-size:0.82rem;color:${canStart ? "var(--mint)" : "var(--muted)"};margin-bottom:10px;text-align:center;">
+                   ${
+                     canStart
+                       ? "Khi bắt đầu, phòng sẽ tự động KHÓA và không nhận thêm người chơi."
+                       : `Gửi mã phòng ${esc(snap.roomId)} hoặc link mời cho bạn bè (cần ít nhất 2 người để bắt đầu).`
+                   }
+                 </div>
+                 <button class="btn btn-gold btn-full" id="btn-start-game" ${canStart ? "" : "disabled"}>
+                   ▶ Bắt đầu chơi &amp; Khóa phòng
+                 </button>`
+              : `<div style="text-align:center;color:var(--mint);font-weight:600;padding:6px 0;">
+                   Đang chờ chủ phòng bắt đầu ván đấu...
+                 </div>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  renderTableScreen() {
+    const snap = this.state.snapshot;
+    if (!snap) return "";
+    const self = snap.players.find((p) => p.id === snap.selfPlayerId);
+    const opponents = snap.players.filter((p) => p.id !== snap.selfPlayerId);
+    const isBetting = ["PREFLOP", "FLOP", "TURN", "RIVER"].includes(snap.stage);
+    const isShowdown = snap.stage === "SHOWDOWN" || snap.stage === "MATCH_OVER";
+    const isMyTurn = isBetting && snap.activePlayerId === snap.selfPlayerId;
+
+    // Pending chip requests banner for Host
+    const pendingReqs = this.state.isHost ? snap.pendingChipRequests || [] : [];
+    const chipReqBannerHtml =
+      pendingReqs.length > 0
+        ? `
+        <div class="chip-req-banner">
+          <div class="row-between">
+            <strong style="color:var(--gold);font-size:0.9rem;">🪙 Yêu cầu thêm chip (${pendingReqs.length})</strong>
+            <span class="pill gold mono">+${formatChips(pendingReqs[0].amount)}</span>
+          </div>
+          <div style="font-size:0.86rem;">
+            <strong>${esc(pendingReqs[0].playerName)}</strong> (đang có ${formatChips(pendingReqs[0].currentChips)} chip) xin thêm <strong>${formatChips(pendingReqs[0].amount)} chip</strong>
+            ${pendingReqs[0].note ? `<div style="color:var(--muted);margin-top:3px;">“${esc(pendingReqs[0].note)}”</div>` : ""}
+          </div>
+          <div class="grid-2">
+            <button class="btn btn-mint" style="min-height:42px;" data-approve-chip="${esc(pendingReqs[0].id)}">✓ Đồng ý</button>
+            <button class="btn btn-danger" style="min-height:42px;" data-reject-chip="${esc(pendingReqs[0].id)}">✕ Từ chối</button>
+          </div>
+        </div>
+      `
+        : "";
+
+    // Community cards (5 slots)
+    const boardHtml = [0, 1, 2, 3, 4]
+      .map((i) => (snap.communityCards[i] ? this.renderCardHtml(snap.communityCards[i]) : `<div class="card-placeholder"></div>`))
+      .join("");
+
+    // Universal End-of-Hand Winner Spotlight (shown to BOTH winners and losers)
+    const winnerSpotlightHtml = isShowdown
+      ? (() => {
+          const winners = snap.handWinners || [];
+          const iWon = snap.winnerIds.includes(snap.selfPlayerId);
+          const canDealNext = snap.players.filter((p) => p.chips > 0 && p.connected).length >= 2;
+          return `
+            <div class="winner-spotlight">
+              <div class="row-between">
+                <strong style="color:var(--gold);font-size:1.02rem;">
+                  🏆 ${snap.stage === "MATCH_OVER" ? "KẾT THÚC VÁN & BẢNG XẾP HẠNG" : `KẾT QUẢ VÁN #${snap.handNumber}`}
+                </strong>
+                <span class="pill ${iWon ? "mint" : "gold"}">${iWon ? "BẠN THẮNG!" : "XEM KẾT QUẢ"}</span>
+              </div>
+              ${
+                winners.length > 0
+                  ? winners
+                      .map(
+                        (w) => `
+                      <div class="row-between" style="background:rgba(7,11,9,0.55);padding:9px 12px;border-radius:12px;">
+                        <div>
+                          <strong style="color:${w.playerId === snap.selfPlayerId ? "var(--mint)" : "var(--text)"};">
+                            👑 ${esc(w.playerName)}${w.playerId === snap.selfPlayerId ? " (Bạn)" : ""}
+                          </strong>
+                          ${w.handLabel ? `<div style="font-size:0.78rem;color:var(--muted);">${esc(w.handLabel)}</div>` : ""}
+                        </div>
+                        <span class="mono" style="color:var(--gold);font-weight:800;">+${formatChips(w.amountWon)}</span>
+                      </div>
+                    `
+                      )
+                      .join("")
+                  : `<div style="font-size:0.9rem;">${esc(snap.winningSummary)}</div>`
+              }
+              <div style="font-size:0.82rem;color:var(--muted);">${esc(snap.winningSummary)}</div>
+              ${
+                this.state.isHost
+                  ? `<div class="grid-2">
+                       ${
+                         canDealNext
+                           ? `<button class="btn btn-gold" id="btn-deal-next">🃏 Chia ván tiếp</button>`
+                           : `<button class="btn btn-surface" disabled>Cần ≥2 người còn chip</button>`
+                       }
+                       ${
+                         snap.stage === "MATCH_OVER"
+                           ? `<button class="btn btn-outline-mint" id="btn-reset-match">↻ Chơi lại từ đầu</button>`
+                           : `<button class="btn btn-outline-gold" id="btn-open-chip-modal-2">+ Thêm chip</button>`
+                       }
+                     </div>`
+                  : `<div style="font-size:0.82rem;color:var(--mint);text-align:center;">
+                       Đang chờ chủ phòng chia ván tiếp theo... (Bạn có thể nhấn "+ Xin chip" bất kỳ lúc nào)
+                     </div>`
+              }
+            </div>
+          `;
+        })()
+      : "";
+
+    // Opponent seats
+    const opponentsHtml = opponents
+      .map((p) => {
+        const isActive = isBetting && snap.activePlayerId === p.id;
+        const isWinner = isShowdown && snap.winnerIds.includes(p.id);
+        const timerPct = Math.max(0, Math.min(100, (snap.turnRemainingSeconds / Math.max(1, snap.turnTimeoutSeconds)) * 100));
+        const cardsHtml =
+          p.visibleCards && p.visibleCards.length > 0
+            ? p.visibleCards.map((c) => this.renderCardHtml(c, "sm")).join("")
+            : p.hasHoleCards && !p.folded && !p.eliminated
+            ? `<div class="playing-card-back"></div><div class="playing-card-back"></div>`
+            : "";
+
+        return `
+          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${p.folded || p.eliminated ? "folded" : ""}">
+            <div class="row-between">
+              <strong style="font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</strong>
+              <div class="row" style="gap:3px;">
+                ${p.dealer ? `<span class="pill gold" style="padding:2px 6px;">D</span>` : ""}
+                ${p.smallBlind ? `<span class="pill" style="padding:2px 5px;">SB</span>` : ""}
+                ${p.bigBlind ? `<span class="pill" style="padding:2px 5px;">BB</span>` : ""}
+              </div>
+            </div>
+            <div class="row-between">
+              <span class="mono" style="color:var(--gold);font-size:0.86rem;font-weight:700;">🪙 ${formatChips(p.chips)}</span>
+              ${p.currentBet > 0 ? `<span class="pill mint mono" style="padding:2px 6px;">+${formatChips(p.currentBet)}</span>` : ""}
+            </div>
+            ${cardsHtml ? `<div class="row" style="gap:5px;margin-top:2px;">${cardsHtml}</div>` : ""}
+            ${
+              p.winningHandLabel
+                ? `<div style="font-size:0.74rem;color:var(--mint);font-weight:600;">${esc(p.winningHandLabel)}${p.wonAmount > 0 ? ` (+${formatChips(p.wonAmount)})` : ""}</div>`
+                : p.lastActionLabel
+                ? `<div style="font-size:0.74rem;color:var(--muted);">${esc(p.lastActionLabel)}</div>`
+                : ""
+            }
+            ${
+              isActive
+                ? `<div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPct}%"></div></div>`
+                : ""
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    // Self player & Betting controls
+    let selfHtml = "";
+    if (self) {
+      const toCall = Math.max(0, snap.currentBet - self.currentBet);
+      const maxTotal = self.currentBet + self.chips;
+      const minRaiseTarget = Math.min(
+        snap.currentBet === 0 ? snap.bigBlind : snap.currentBet + snap.minRaiseIncrement,
+        maxTotal
+      );
+      const sliderVal = Math.max(minRaiseTarget, Math.min(this.state.raiseSliderValue || minRaiseTarget, maxTotal));
+      const canRaise = self.chips > toCall && maxTotal > snap.currentBet;
+      const selfCardsHtml =
+        self.visibleCards && self.visibleCards.length > 0
+          ? self.visibleCards.map((c) => this.renderCardHtml(c, "lg")).join("")
+          : `<div style="color:var(--muted);font-size:0.84rem;">${self.eliminated ? "Hết chip — nhấn + Xin chip để chơi ván tiếp" : "Chưa có bài"}</div>`;
+      const timerPct = Math.max(0, Math.min(100, (snap.turnRemainingSeconds / Math.max(1, snap.turnTimeoutSeconds)) * 100));
+
+      selfHtml = `
+        <div class="self-panel ${isMyTurn ? "my-turn" : ""}">
+          <div class="row-between">
+            <div>
+              <div class="row" style="gap:6px;">
+                <strong style="font-size:1rem;">${esc(self.name)}</strong>
+                <span class="pill mint">BẠN</span>
+                ${self.dealer ? `<span class="pill gold">D</span>` : ""}
+                ${self.smallBlind ? `<span class="pill">SB</span>` : ""}
+                ${self.bigBlind ? `<span class="pill">BB</span>` : ""}
+              </div>
+              <div class="mono" style="color:var(--gold);font-weight:800;font-size:1.05rem;margin-top:3px;">
+                🪙 ${formatChips(self.chips)} chip
+                ${self.currentBet > 0 ? `<span style="color:var(--mint);font-size:0.84rem;"> • Đã cược ${formatChips(self.currentBet)}</span>` : ""}
+              </div>
+            </div>
+            <div class="row" style="gap:7px;">${selfCardsHtml}</div>
+          </div>
+
+          ${
+            isMyTurn
+              ? `
+              <div class="row-between" style="font-size:0.8rem;color:${snap.turnRemainingSeconds <= 5 ? "var(--crimson)" : "var(--gold)"};font-weight:700;">
+                <span>⚡ ĐẾN LƯỢT BẠN HÀNH ĐỘNG</span>
+                <span class="mono">${snap.turnRemainingSeconds}s</span>
+              </div>
+              <div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPct}%"></div></div>
+
+              ${
+                canRaise
+                  ? `
+                  <div class="raise-box">
+                    <div class="row-between" style="font-size:0.82rem;">
+                      <span style="color:var(--muted);">${snap.currentBet === 0 ? "Mức cược" : "Tố lên tổng"}</span>
+                      <strong class="mono" style="color:var(--gold);" id="raise-val-label">${formatChips(sliderVal)} chip</strong>
+                    </div>
+                    <input type="range" id="raise-slider" min="${minRaiseTarget}" max="${maxTotal}" step="${Math.max(1, snap.smallBlind)}" value="${sliderVal}" style="width:100%;accent-color:var(--gold);" />
+                    <div class="row" style="gap:6px;">
+                      <button type="button" class="chip-btn" style="flex:1;" data-raise-preset="${minRaiseTarget}">Min</button>
+                      <button type="button" class="chip-btn" style="flex:1;" data-raise-preset="${Math.min(maxTotal, Math.max(minRaiseTarget, snap.currentBet + Math.floor(snap.pot / 2)))}">½ Pot</button>
+                      <button type="button" class="chip-btn" style="flex:1;" data-raise-preset="${Math.min(maxTotal, Math.max(minRaiseTarget, snap.currentBet + snap.pot))}">Pot</button>
+                      <button type="button" class="chip-btn" style="flex:1;color:var(--crimson);" data-raise-preset="${maxTotal}">All-in</button>
+                    </div>
+                  </div>
+                `
+                  : ""
+              }
+
+              <div class="action-bar">
+                <button class="btn btn-danger" id="btn-act-fold">Bỏ bài</button>
+                ${
+                  toCall === 0
+                    ? `<button class="btn btn-outline-mint" id="btn-act-check">Xem bài</button>`
+                    : `<button class="btn btn-mint" id="btn-act-call">Theo ${formatChips(Math.min(toCall, self.chips))}</button>`
+                }
+                ${
+                  canRaise
+                    ? `<button class="btn btn-gold" id="btn-act-raise">${snap.currentBet === 0 ? "Cược" : "Tố"} ${formatChips(sliderVal)}</button>`
+                    : `<button class="btn btn-gold" id="btn-act-allin" ${self.chips <= 0 ? "disabled" : ""}>Tất tay</button>`
+                }
+              </div>
+            `
+              : `<div style="font-size:0.82rem;color:var(--muted);text-align:center;">
+                   ${
+                     isBetting
+                       ? `Đang chờ <strong>${esc(snap.players.find((p) => p.id === snap.activePlayerId)?.name || "...")}</strong> hành động (${snap.turnRemainingSeconds}s)`
+                       : self.winningHandLabel
+                       ? `Bài của bạn: <strong>${esc(self.winningHandLabel)}</strong>`
+                       : "Đang chờ ván tiếp theo"
+                   }
+                 </div>`
+          }
+        </div>
+      `;
+    }
+
+    return `
+      <div class="table-shell">
+        <header class="topbar" style="max-width:680px;">
+          <div class="topbar-title">
+            <h2>${esc(snap.roomName)}</h2>
+            <span>Ván #${snap.handNumber} • ${esc(STAGE_LABELS[snap.stage] || snap.stage)}</span>
+          </div>
+          <div class="topbar-actions">
+            <button class="icon-btn gold" id="btn-open-chip-modal" title="Xin / thêm chip">+ Chip</button>
+            <button class="icon-btn gold" id="btn-open-chat" title="Trò chuyện">
+              💬
+              ${this.state.unreadChatCount > 0 ? `<span class="badge-count">${this.state.unreadChatCount}</span>` : ""}
+            </button>
+            <button class="icon-btn danger" id="btn-leave-room" title="Rời phòng">✕</button>
+          </div>
+        </header>
+
+        <div class="table-content">
+          ${chipReqBannerHtml}
+
+          <div class="felt-board">
+            <div class="pot-display">🪙 POT: ${formatChips(snap.pot)}</div>
+            <div class="community-row">${boardHtml}</div>
+            <div class="event-banner">${esc(snap.lastEventBanner || "Cafe Poker Online")}</div>
+          </div>
+
+          ${winnerSpotlightHtml}
+
+          <div class="seats-grid">${opponentsHtml}</div>
+
+          ${selfHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  renderModalHtml() {
+    const m = this.state.modal;
+    if (!m) return "";
+
+    if (m.type === "join_code" || m.type === "join_room") {
+      const isCodeLocked = m.type === "join_room";
+      const room = m.room;
+      const showPwd = m.type === "join_code" || Boolean(room?.passwordRequired);
+      const initialCode = isCodeLocked ? room.roomId : m.roomCode || "";
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <h3 style="margin:0;color:var(--gold);">${isCodeLocked ? `Vào phòng: ${esc(room.roomName)}` : "Vào phòng bằng mã"}</h3>
+            ${
+              !isCodeLocked
+                ? `<div class="field">
+                     <label>Mã phòng (6 ký tự)</label>
+                     <input class="input mono" id="modal-room-code" maxlength="8" value="${esc(initialCode)}" placeholder="VD: CAFE88" style="text-transform:uppercase;" />
+                   </div>`
+                : ""
+            }
+            <div class="field">
+              <label>Tên hiển thị của bạn</label>
+              <input class="input" id="modal-player-name" maxlength="20" value="${esc(this.state.savedPlayerName)}" placeholder="Nhập tên của bạn..." />
+            </div>
+            ${
+              showPwd
+                ? `<div class="field">
+                     <label>${isCodeLocked ? "Mật khẩu phòng" : "Mật khẩu (để trống nếu phòng mở)"}</label>
+                     <input class="input" id="modal-room-pwd" type="password" maxlength="24" placeholder="Nhập mật khẩu..." />
+                   </div>`
+                : ""
+            }
+            <div class="grid-2">
+              <button class="btn btn-surface" id="modal-cancel">Hủy</button>
+              <button class="btn btn-gold" id="modal-confirm-join" data-locked-code="${esc(initialCode)}">Vào bàn</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (m.type === "chip_req") {
+      const presets = [500, 1000, 2000, 5000];
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <h3 style="margin:0;color:var(--gold);">${this.state.isHost ? "Thêm chip trực tiếp (Chủ phòng)" : "Yêu cầu thêm chip"}</h3>
+            <p style="margin:0;font-size:0.85rem;color:var(--muted);">
+              ${
+                this.state.isHost
+                  ? "Bạn là chủ phòng nên chip sẽ được cộng ngay vào tài khoản của bạn."
+                  : "Bạn có thể xin thêm chip bất cứ lúc nào (kể cả khi còn chip hay đã hết). Chủ phòng sẽ duyệt ngay."
+              }
+            </p>
+            <div class="chip-presets">
+              ${presets.map((p) => `<button type="button" class="chip-btn" data-chip-req-preset="${p}">+${formatChips(p)}</button>`).join("")}
+            </div>
+            <div class="field">
+              <label>Số chip muốn thêm</label>
+              <input class="input mono" id="modal-chip-amount" type="number" min="10" max="1000000" value="1000" />
+            </div>
+            ${
+              !this.state.isHost
+                ? `<div class="field">
+                     <label>Lời nhắn gửi chủ phòng (không bắt buộc)</label>
+                     <input class="input" id="modal-chip-note" maxlength="80" placeholder="VD: Cho mình bơm thêm 1k nhé" />
+                   </div>`
+                : ""
+            }
+            <div class="grid-2">
+              <button class="btn btn-surface" id="modal-cancel">Hủy</button>
+              <button class="btn btn-gold" id="modal-confirm-chip">${this.state.isHost ? "Cộng chip" : "Gửi yêu cầu"}</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return "";
+  }
+
+  renderChatDrawerHtml() {
+    if (!this.state.isChatOpen || !this.state.snapshot) return "";
+    const selfId = this.state.snapshot.selfPlayerId;
+    return `
+      <div class="modal-backdrop modal-sheet-backdrop" id="chat-backdrop">
+        <div class="chat-sheet">
+          <div class="row-between" style="padding:14px 16px;border-bottom:1px solid var(--border-subtle);">
+            <strong style="color:var(--gold);">💬 Trò chuyện bàn chơi</strong>
+            <button class="icon-btn" id="btn-close-chat">✕</button>
+          </div>
+          <div class="chat-messages" id="chat-scroll-box">
+            ${
+              this.state.chatMessages.length === 0
+                ? `<div style="text-align:center;color:var(--muted);padding:24px;">Chưa có tin nhắn nào. Gửi lời chào cả bàn!</div>`
+                : this.state.chatMessages
+                    .map((msg) => {
+                      const cls = msg.isSystem ? "system" : msg.senderId === selfId ? "self" : "";
+                      return `
+                        <div class="chat-bubble ${cls}">
+                          ${!msg.isSystem ? `<div style="font-size:0.72rem;color:var(--gold);font-weight:700;margin-bottom:2px;">${esc(msg.senderName)}</div>` : ""}
+                          <div>${esc(msg.text)}</div>
+                        </div>
+                      `;
+                    })
+                    .join("")
+            }
+          </div>
+          <div style="padding:8px 14px;display:flex;gap:6px;overflow-x:auto;border-top:1px solid var(--border-subtle);">
+            ${QUICK_CHATS.map((q) => `<button type="button" class="chip-btn" style="white-space:nowrap;" data-quick-chat="${esc(q)}">${esc(q)}</button>`).join("")}
+          </div>
+          <form id="chat-form" class="row" style="padding:10px 14px 14px;">
+            <input class="input" id="chat-input" maxlength="200" placeholder="Nhắn tin cho cả bàn..." autocomplete="off" />
+            <button type="submit" class="btn btn-gold" style="min-width:74px;">Gửi</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  render() {
+    let mainHtml = "";
+    if (this.state.screen === "AUTH") mainHtml = this.renderAuthScreen();
+    else if (this.state.screen === "HUB") mainHtml = this.renderHubScreen();
+    else if (this.state.screen === "CREATE") mainHtml = this.renderCreateScreen();
+    else if (this.state.screen === "LOBBY") mainHtml = this.renderLobbyScreen();
+    else if (this.state.screen === "TABLE") mainHtml = this.renderTableScreen();
+
+    const chatToastHtml = this.state.chatToast
+      ? `<div class="chat-floating-toast" id="floating-chat-toast"><strong style="color:var(--gold);">${esc(this.state.chatToast.senderName)}:</strong> ${esc(this.state.chatToast.text)}</div>`
+      : "";
+    const toastHtml = this.state.toastMessage ? `<div class="toast">${esc(this.state.toastMessage)}</div>` : "";
+
+    this.root.innerHTML = mainHtml + this.renderModalHtml() + this.renderChatDrawerHtml() + chatToastHtml + toastHtml;
+    this.bindEvents();
+
+    const chatBox = document.getElementById("chat-scroll-box");
+    if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+  }
+
+  bindEvents() {
+    const on = (id, evt, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener(evt, fn);
+    };
+
+    on("btn-google-signin", "click", () => this.handleGoogleSignIn());
+    on("btn-signout", "click", () => this.handleSignOut());
+
+    on("btn-open-create", "click", () => {
+      this.state.errorMessage = null;
+      this.state.screen = "CREATE";
+      this.render();
+    });
+    on("btn-open-join-code", "click", () => {
+      this.state.errorMessage = null;
+      this.state.modal = { type: "join_code" };
+      this.render();
+    });
+
+    document.querySelectorAll("[data-join-room]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const roomId = btn.getAttribute("data-join-room");
+        const room = this.state.openRooms.find((r) => r.roomId === roomId);
+        if (room) {
+          this.state.errorMessage = null;
+          this.state.modal = { type: "join_room", room };
+          this.render();
+        }
+      });
+    });
+
+    // Create Room Form
+    on("btn-back-hub", "click", () => {
+      this.state.errorMessage = null;
+      this.state.screen = "HUB";
+      this.render();
+    });
+    on("inp-player-name", "input", (e) => (this.state.createForm.playerName = e.target.value));
+    on("inp-room-name", "input", (e) => (this.state.createForm.roomName = e.target.value));
+    on("inp-room-pwd", "input", (e) => (this.state.createForm.password = e.target.value));
+    on("inp-starting-chips", "input", (e) => {
+      this.state.createForm.startingChips = Number(e.target.value) || 2000;
+    });
+    on("inp-turn-timer", "input", (e) => {
+      this.state.createForm.turnTimeoutSeconds = Number(e.target.value) || 30;
+      this.render();
+    });
+    document.querySelectorAll("[data-chip-preset]").forEach((b) => {
+      b.addEventListener("click", () => {
+        this.state.createForm.startingChips = Number(b.getAttribute("data-chip-preset"));
+        this.render();
+      });
+    });
+    document.querySelectorAll("[data-timer-preset]").forEach((b) => {
+      b.addEventListener("click", () => {
+        this.state.createForm.turnTimeoutSeconds = Number(b.getAttribute("data-timer-preset"));
+        this.render();
+      });
+    });
+    on("btn-confirm-create", "click", () => this.createOnlineRoom());
+
+    // Lobby & Table common
+    on("btn-copy-code", "click", () => {
+      if (this.state.snapshot) {
+        navigator.clipboard?.writeText(this.state.snapshot.roomId).catch(() => {});
+        this.showToast(`Đã sao chép mã phòng: ${this.state.snapshot.roomId}`);
+      }
+    });
+    on("btn-copy-link", "click", (e) => {
+      const url = e.currentTarget.getAttribute("data-share-url");
+      if (url) {
+        navigator.clipboard?.writeText(url).catch(() => {});
+        this.showToast("Đã sao chép link mời! Gửi link cho bạn bè mở trên iPhone/Android.");
+      }
+    });
+    on("btn-start-game", "click", () => this.hostStartGame());
+    on("btn-leave-room", "click", () => {
+      const msg = this.state.isHost
+        ? "Bạn là chủ phòng. Đóng phòng sẽ kết thúc bàn chơi của mọi người. Tiếp tục?"
+        : "Bạn có chắc chắn muốn rời phòng này không?";
+      if (window.confirm(msg)) {
+        this.leaveOrCloseRoom();
+      }
+    });
+
+    // Table actions
+    on("btn-deal-next", "click", () => this.hostDealNextHand());
+    on("btn-reset-match", "click", () => this.hostResetMatch());
+    on("btn-open-chip-modal", "click", () => {
+      this.state.modal = { type: "chip_req" };
+      this.render();
+    });
+    on("btn-open-chip-modal-2", "click", () => {
+      this.state.modal = { type: "chip_req" };
+      this.render();
+    });
+
+    document.querySelectorAll("[data-approve-chip]").forEach((b) => {
+      b.addEventListener("click", () => this.hostResolveChipRequest(b.getAttribute("data-approve-chip"), true));
+    });
+    document.querySelectorAll("[data-reject-chip]").forEach((b) => {
+      b.addEventListener("click", () => this.hostResolveChipRequest(b.getAttribute("data-reject-chip"), false));
+    });
+
+    on("raise-slider", "input", (e) => {
+      const val = Number(e.target.value);
+      this.state.raiseSliderValue = val;
+      const lbl = document.getElementById("raise-val-label");
+      if (lbl) lbl.textContent = `${formatChips(val)} chip`;
+      const btn = document.getElementById("btn-act-raise");
+      if (btn) {
+        const verb = this.state.snapshot?.currentBet === 0 ? "Cược" : "Tố";
+        btn.textContent = `${verb} ${formatChips(val)}`;
+      }
+    });
+    document.querySelectorAll("[data-raise-preset]").forEach((b) => {
+      b.addEventListener("click", () => {
+        this.state.raiseSliderValue = Number(b.getAttribute("data-raise-preset"));
+        this.render();
+      });
+    });
+
+    on("btn-act-fold", "click", () => this.sendAction("FOLD"));
+    on("btn-act-check", "click", () => this.sendAction("CHECK"));
+    on("btn-act-call", "click", () => this.sendAction("CALL"));
+    on("btn-act-raise", "click", () => {
+      const verb = this.state.snapshot?.currentBet === 0 ? "BET" : "RAISE";
+      this.sendAction(verb, this.state.raiseSliderValue);
+    });
+    on("btn-act-allin", "click", () => this.sendAction("ALL_IN"));
+
+    // Chat
+    on("btn-open-chat", "click", () => {
+      this.state.isChatOpen = true;
+      this.state.unreadChatCount = 0;
+      this.state.chatToast = null;
+      this.render();
+    });
+    on("floating-chat-toast", "click", () => {
+      this.state.isChatOpen = true;
+      this.state.unreadChatCount = 0;
+      this.state.chatToast = null;
+      this.render();
+    });
+    on("btn-close-chat", "click", () => {
+      this.state.isChatOpen = false;
+      this.render();
+    });
+    on("chat-backdrop", "click", (e) => {
+      if (e.target.id === "chat-backdrop") {
+        this.state.isChatOpen = false;
+        this.render();
+      }
+    });
+    on("chat-form", "submit", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("chat-input");
+      if (inp && inp.value.trim()) {
+        this.sendChat(inp.value.trim());
+        inp.value = "";
+      }
+    });
+    document.querySelectorAll("[data-quick-chat]").forEach((b) => {
+      b.addEventListener("click", () => this.sendChat(b.getAttribute("data-quick-chat")));
+    });
+
+    // Modals
+    on("modal-cancel", "click", () => {
+      this.state.modal = null;
+      this.render();
+    });
+    on("modal-backdrop", "click", (e) => {
+      if (e.target.id === "modal-backdrop") {
+        this.state.modal = null;
+        this.render();
+      }
+    });
+    on("modal-confirm-join", "click", (e) => {
+      const lockedCode = e.currentTarget.getAttribute("data-locked-code");
+      const codeEl = document.getElementById("modal-room-code");
+      const nameEl = document.getElementById("modal-player-name");
+      const pwdEl = document.getElementById("modal-room-pwd");
+      this.joinOnlineRoom(codeEl ? codeEl.value : lockedCode, nameEl?.value || "", pwdEl?.value || "");
+    });
+    document.querySelectorAll("[data-chip-req-preset]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const inp = document.getElementById("modal-chip-amount");
+        if (inp) inp.value = b.getAttribute("data-chip-req-preset");
+      });
+    });
+    on("modal-confirm-chip", "click", () => {
+      const amt = document.getElementById("modal-chip-amount")?.value;
+      const note = document.getElementById("modal-chip-note")?.value || "";
+      this.submitChipTopUp(amt, note);
+    });
+  }
+}
+
+new CafePokerWebApp(document.getElementById("app"));
