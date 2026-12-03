@@ -1,12 +1,12 @@
 // Public client-side Firebase Web configuration for Cafe Poker Online.
 // Protected by Firestore Security Rules and Firebase Auth Authorized Domains.
 export const DEFAULT_FIREBASE_CONFIG = {
-  apiKey: "AIzaSyBLF_6Y6IHDN63AWSBKUn9IFyNk3aVSBpA",
+  apiKey: "AIzaSyAgXn_w0I5HQ-p0O0E1pE3f0kWOw_A9-j4",
   authDomain: "gen-lang-client-0287107943.firebaseapp.com",
   projectId: "gen-lang-client-0287107943",
   storageBucket: "gen-lang-client-0287107943.firebasestorage.app",
   messagingSenderId: "45781793660",
-  appId: "1:45781793660:android:de8604d7d3353558cf02f9"
+  appId: "1:45781793660:web:2e0632cbf2b0e24bcf02f9"
 };
 
 export const FIRESTORE_DATABASE_ID =
