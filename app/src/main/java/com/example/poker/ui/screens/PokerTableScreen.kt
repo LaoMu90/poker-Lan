@@ -87,8 +87,12 @@ import com.example.poker.ui.components.EmptyCardSlot
 import com.example.poker.ui.components.HandResultSpotlightCard
 import com.example.poker.ui.components.HostChipRequestsListDialog
 import com.example.poker.ui.components.HostPendingChipBanner
+import androidx.compose.runtime.mutableLongStateOf
 import com.example.poker.ui.components.PlayingCardView
+import com.example.poker.ui.components.PushToTalkMicButton
 import com.example.poker.ui.components.RequestChipsDialog
+import com.example.poker.ui.components.SpeakingSpeakerBadge
+import com.example.poker.ui.components.VoiceRecordingPill
 import com.example.ui.theme.AmberTimer
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.BrassGoldContainer
@@ -118,6 +122,7 @@ fun PokerTableScreen(
     isHost: Boolean,
     unreadChatCount: Int,
     latestChatToast: ChatMessage?,
+    speakingPlayerId: String? = null,
     onAction: (PlayerActionType, Int?) -> Unit,
     onDealNextHand: () -> Unit,
     onResetMatch: () -> Unit,
@@ -125,12 +130,16 @@ fun PokerTableScreen(
     onApproveChipRequest: (String) -> Unit,
     onRejectChipRequest: (String) -> Unit,
     onOpenChat: () -> Unit,
+    onSendVoiceNote: (mimeType: String, audioBase64: String, durationMs: Int) -> Unit = { _, _, _ -> },
+    onVoiceHint: (String) -> Unit = {},
     onLeaveOrClose: () -> Unit
 ) {
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showRoomInfoDialog by remember { mutableStateOf(false) }
     var showRequestChipsDialog by remember { mutableStateOf(false) }
     var showHostRequestsDialog by remember { mutableStateOf(false) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var voiceElapsedMs by remember { mutableLongStateOf(0L) }
 
     val isHandOverStage = snapshot.gameStage == GameStage.SHOWDOWN ||
         snapshot.gameStage == GameStage.MATCH_OVER
@@ -191,9 +200,26 @@ fun PokerTableScreen(
                 }
             },
             onOpenChat = onOpenChat,
+            onSendVoiceNote = onSendVoiceNote,
+            onVoiceHint = onVoiceHint,
+            onRecordingStateChanged = { rec, ms ->
+                isRecordingVoice = rec
+                voiceElapsedMs = ms
+            },
             onOpenInfo = { showRoomInfoDialog = true },
             onExitClick = { showLeaveDialog = true }
         )
+
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            VoiceRecordingPill(
+                isRecording = isRecordingVoice,
+                elapsedMs = voiceElapsedMs,
+                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+            )
+        }
 
         // 1b. Live Host Chip Request Approval Banner (immediate one-tap approve/reject)
         if (isHost && snapshot.pendingChipRequests.isNotEmpty()) {
@@ -218,6 +244,7 @@ fun PokerTableScreen(
                     player = opponent,
                     isActiveTurn = snapshot.activePlayerId == opponent.id,
                     isWinner = opponent.id in snapshot.winnerIds,
+                    isSpeaking = speakingPlayerId == opponent.id,
                     turnRemaining = snapshot.turnRemainingSeconds,
                     turnTotal = snapshot.turnTimeoutSeconds
                 )
@@ -525,6 +552,9 @@ private fun TableTopHud(
     pendingRequestCount: Int,
     onChipButtonClick: () -> Unit,
     onOpenChat: () -> Unit,
+    onSendVoiceNote: (String, String, Int) -> Unit,
+    onVoiceHint: (String) -> Unit,
+    onRecordingStateChanged: (Boolean, Long) -> Unit,
     onOpenInfo: () -> Unit,
     onExitClick: () -> Unit
 ) {
@@ -624,6 +654,13 @@ private fun TableTopHud(
                     )
                 }
             }
+            PushToTalkMicButton(
+                onVoiceClipRecorded = { clip ->
+                    onSendVoiceNote(clip.mimeType, clip.audioBase64, clip.durationMs)
+                },
+                onHint = onVoiceHint,
+                onRecordingStateChanged = onRecordingStateChanged
+            )
             IconButton(
                 onClick = onOpenInfo,
                 modifier = Modifier.testTag("table_info_button")
@@ -653,11 +690,13 @@ private fun OpponentSeatCard(
     player: PlayerView,
     isActiveTurn: Boolean,
     isWinner: Boolean,
+    isSpeaking: Boolean,
     turnRemaining: Int,
     turnTotal: Int
 ) {
     val dimmed = player.isFolded || player.isEliminated || !player.isConnected
     val borderColor = when {
+        isSpeaking -> MintTeal
         isWinner -> BrassGold
         isActiveTurn -> MintTeal
         else -> MaterialTheme.colorScheme.outline
@@ -671,17 +710,17 @@ private fun OpponentSeatCard(
     Surface(
         color = ObsidianSurface,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(if (isActiveTurn || isWinner) 1.8.dp else 1.dp, borderColor),
+        border = BorderStroke(if (isSpeaking) 2.2.dp else if (isActiveTurn || isWinner) 1.8.dp else 1.dp, borderColor),
         modifier = Modifier
             .width(126.dp)
-            .alpha(if (dimmed && !isWinner) 0.58f else 1f)
+            .alpha(if (dimmed && !isWinner && !isSpeaking) 0.58f else 1f)
     ) {
         Column(
             modifier = Modifier.padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Name + Dealer/Blind tag
+            // Name + Active Speaker Badge / Dealer/Blind tag
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -695,7 +734,10 @@ private fun OpponentSeatCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (!player.isConnected) {
+                if (isSpeaking) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SpeakingSpeakerBadge(isSpeaking = true)
+                } else if (!player.isConnected) {
                     Icon(
                         imageVector = Icons.Filled.WifiOff,
                         contentDescription = "Mất kết nối",

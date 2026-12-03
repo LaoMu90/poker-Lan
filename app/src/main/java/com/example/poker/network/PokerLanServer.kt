@@ -7,13 +7,17 @@ import com.example.poker.model.GameStage
 import com.example.poker.model.PlayerActionType
 import com.example.poker.model.RoomConfig
 import com.example.poker.model.TableSnapshot
+import com.example.poker.model.VoiceNote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -83,6 +87,9 @@ class PokerLanServer(
 
     private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
+
+    private val _incomingVoiceNote = MutableSharedFlow<VoiceNote>(extraBufferCapacity = 16)
+    val incomingVoiceNote: SharedFlow<VoiceNote> = _incomingVoiceNote.asSharedFlow()
 
     companion object {
         const val ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L
@@ -200,6 +207,26 @@ class PokerLanServer(
                 )
             )
         }
+    }
+
+    suspend fun sendHostVoice(mimeType: String, audioBase64: String, durationMs: Int) {
+        if (audioBase64.length < 16 || audioBase64.length > 320_000) return
+        val note = stateMutex.withLock {
+            val name = engine.getPlayerName(hostPlayerId) ?: hostDisplayName
+            VoiceNote(
+                id = "v_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                senderId = hostPlayerId,
+                senderName = name,
+                mimeType = mimeType,
+                audioBase64 = audioBase64,
+                durationMs = durationMs.coerceIn(200, 20_000),
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+        val wire = ProtocolJson.encodeWire(
+            WireMessage(type = LanConstants.TYPE_VOICE_MSG, voiceNote = note)
+        )
+        clients.values.forEach { peer -> peer.sendLine(wire) }
     }
 
     suspend fun hostAddChipsDirect(amount: Int): String? = stateMutex.withLock {
@@ -419,6 +446,32 @@ class PokerLanServer(
                             isSystem = false
                         )
                     )
+                }
+            }
+
+            LanConstants.TYPE_VOICE_SEND -> {
+                val incoming = msg.voiceNote ?: return
+                if (incoming.audioBase64.length < 16 || incoming.audioBase64.length > 320_000) return
+                val note = stateMutex.withLock {
+                    val senderName = engine.getPlayerName(playerId) ?: "Người chơi"
+                    VoiceNote(
+                        id = "v_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+                        senderId = playerId,
+                        senderName = senderName,
+                        mimeType = incoming.mimeType.ifBlank { "audio/mp4" },
+                        audioBase64 = incoming.audioBase64,
+                        durationMs = incoming.durationMs.coerceIn(200, 20_000),
+                        timestampMs = System.currentTimeMillis()
+                    )
+                }
+                _incomingVoiceNote.tryEmit(note)
+                val wire = ProtocolJson.encodeWire(
+                    WireMessage(type = LanConstants.TYPE_VOICE_MSG, voiceNote = note)
+                )
+                clients.values.forEach { peer ->
+                    if (peer.playerId != playerId) {
+                        peer.sendLine(wire)
+                    }
                 }
             }
 

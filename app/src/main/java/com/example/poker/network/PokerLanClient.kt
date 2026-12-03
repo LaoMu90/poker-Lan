@@ -3,12 +3,16 @@ package com.example.poker.network
 import com.example.poker.model.ChatMessage
 import com.example.poker.model.PlayerActionType
 import com.example.poker.model.TableSnapshot
+import com.example.poker.model.VoiceNote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -48,6 +52,9 @@ class PokerLanClient {
 
     private val _noticeMessage = MutableStateFlow<String?>(null)
     val noticeMessage: StateFlow<String?> = _noticeMessage.asStateFlow()
+
+    private val _incomingVoiceNote = MutableSharedFlow<VoiceNote>(extraBufferCapacity = 16)
+    val incomingVoiceNote: SharedFlow<VoiceNote> = _incomingVoiceNote.asSharedFlow()
 
     fun clearNotice() {
         _noticeMessage.value = null
@@ -144,6 +151,26 @@ class PokerLanClient {
         }
     }
 
+    fun sendVoice(mimeType: String, audioBase64: String, durationMs: Int) {
+        if (audioBase64.length < 16 || audioBase64.length > 320_000) return
+        scope.launch {
+            sendWire(
+                WireMessage(
+                    type = LanConstants.TYPE_VOICE_SEND,
+                    voiceNote = VoiceNote(
+                        id = "",
+                        senderId = "",
+                        senderName = "",
+                        mimeType = mimeType,
+                        audioBase64 = audioBase64,
+                        durationMs = durationMs.coerceIn(200, 20_000),
+                        timestampMs = System.currentTimeMillis()
+                    )
+                )
+            )
+        }
+    }
+
     fun sendChipRequest(amount: Int, note: String = "") {
         if (amount < 10) return
         scope.launch {
@@ -193,6 +220,10 @@ class PokerLanClient {
                             val updated = (_chatMessages.value + chat).takeLast(150)
                             _chatMessages.value = updated
                         }
+                    }
+
+                    LanConstants.TYPE_VOICE_MSG -> {
+                        msg.voiceNote?.let { _incomingVoiceNote.tryEmit(it) }
                     }
 
                     LanConstants.TYPE_CHIP_NOTICE -> {

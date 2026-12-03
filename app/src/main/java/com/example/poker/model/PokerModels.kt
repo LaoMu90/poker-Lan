@@ -184,6 +184,17 @@ data class ChipRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class VoiceNote(
+    val id: String,
+    val senderId: String,
+    val senderName: String,
+    val mimeType: String,
+    val audioBase64: String,
+    val durationMs: Int,
+    val timestampMs: Long
+)
+
+@JsonClass(generateAdapter = true)
 data class WinnerInfo(
     val playerId: String,
     val playerName: String,

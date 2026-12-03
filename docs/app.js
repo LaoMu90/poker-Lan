@@ -84,6 +84,22 @@ class CafePokerWebApp {
     this.unsubRoom = null;
     this.unsubPrivateHand = null;
     this.unsubMessages = null;
+    this.unsubVoiceNotes = null;
+    this.seenVoiceNoteIds = new Set();
+    this.initialVoiceNotesLoaded = false;
+    this.voicePlaybackQueue = [];
+    this.activeVoiceAudio = null;
+    this.voiceWatchdogTimer = null;
+    this.speakingPlayerId = null;
+    this.isRecordingVoice = false;
+    this.pendingRenderAfterVoice = false;
+    this.voiceRecorder = null;
+    this.voiceStream = null;
+    this.voiceChunks = [];
+    this.voiceRecStartMs = 0;
+    this.voiceRecMime = "audio/webm";
+    this.voiceRecTimer = null;
+    this.voiceRecCancelFlag = false;
     this.hostTimerInterval = null;
     this.openRoomsPruneInterval = null;
     this.lastPlayActivityMs = 0;
@@ -561,6 +577,7 @@ class CafePokerWebApp {
 
       this.startHostCommandListener(roomCode);
       this.startMessagesListener(roomCode);
+      this.startVoiceNotesListener(roomCode);
       this.startHostTimerLoop(roomCode);
       this.postSystemMessage(
         roomCode,
@@ -648,6 +665,7 @@ class CafePokerWebApp {
 
       this.startClientSyncListeners(roomCode);
       this.startMessagesListener(roomCode);
+      this.startVoiceNotesListener(roomCode);
       this.showToast(`Đã vào phòng ${roomDoc.snapshot.roomName}!`);
     } catch (err) {
       this.state.isBusy = false;
@@ -942,6 +960,288 @@ class CafePokerWebApp {
     );
   }
 
+  startVoiceNotesListener(roomId) {
+    this.unsubVoiceNotes?.();
+    this.seenVoiceNoteIds.clear();
+    this.initialVoiceNotesLoaded = false;
+    const uid = this.service.requireUid();
+
+    this.unsubVoiceNotes = this.service.observeVoiceNotes(
+      roomId,
+      (notes) => {
+        const newNotes = notes.filter((n) => !this.seenVoiceNoteIds.has(n.id));
+        notes.forEach((n) => this.seenVoiceNoteIds.add(n.id));
+        if (!this.initialVoiceNotesLoaded) {
+          this.initialVoiceNotesLoaded = true;
+          return;
+        }
+        for (const note of newNotes) {
+          if (note.senderId && note.senderId !== uid) {
+            this.enqueueVoicePlayback(note);
+          }
+        }
+      },
+      () => {}
+    );
+  }
+
+  enqueueVoicePlayback(note) {
+    if (!note || !note.audioBase64) return;
+    while (this.voicePlaybackQueue.length >= 8) {
+      this.voicePlaybackQueue.shift();
+    }
+    this.voicePlaybackQueue.push(note);
+    if (!this.activeVoiceAudio) {
+      this.playNextVoiceNote();
+    }
+  }
+
+  setSpeakingPlayerId(playerId) {
+    this.speakingPlayerId = playerId || null;
+    this.syncSpeakingIndicatorsInDom();
+  }
+
+  syncSpeakingIndicatorsInDom() {
+    const activeId = this.speakingPlayerId;
+    document.querySelectorAll(".seat-card[data-seat-id]").forEach((card) => {
+      const id = card.getAttribute("data-seat-id");
+      card.classList.toggle("speaking", Boolean(activeId && id === activeId));
+    });
+    document.querySelectorAll("[data-speaker-badge]").forEach((badge) => {
+      const id = badge.getAttribute("data-speaker-badge");
+      badge.hidden = !(activeId && id === activeId);
+    });
+  }
+
+  playNextVoiceNote() {
+    this.stopCurrentVoiceAudio(false);
+    const next = this.voicePlaybackQueue.shift();
+    if (!next) {
+      this.setSpeakingPlayerId(null);
+      return;
+    }
+
+    const mime = next.mimeType || "audio/mp4";
+    const audio = new Audio(`data:${mime};base64,${next.audioBase64}`);
+    audio.preload = "auto";
+    this.activeVoiceAudio = audio;
+    this.setSpeakingPlayerId(next.senderId);
+
+    const finish = () => {
+      if (this.activeVoiceAudio === audio) {
+        this.playNextVoiceNote();
+      }
+    };
+
+    audio.addEventListener("ended", finish, { once: true });
+    audio.addEventListener("error", finish, { once: true });
+
+    const timeoutMs = Math.max(5000, Math.min(24000, (next.durationMs || 2000) + 4500));
+    this.voiceWatchdogTimer = setTimeout(finish, timeoutMs);
+
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {
+        this.showToast(`🔊 ${next.senderName} vừa gửi tin nhắn thoại (chạm màn hình để bật âm thanh).`);
+        finish();
+      });
+    }
+  }
+
+  stopCurrentVoiceAudio(clearQueue = true) {
+    if (clearQueue) {
+      this.voicePlaybackQueue = [];
+    }
+    if (this.voiceWatchdogTimer) {
+      clearTimeout(this.voiceWatchdogTimer);
+      this.voiceWatchdogTimer = null;
+    }
+    if (this.activeVoiceAudio) {
+      try {
+        this.activeVoiceAudio.pause();
+        this.activeVoiceAudio.src = "";
+      } catch {
+        // ignore
+      }
+      this.activeVoiceAudio = null;
+    }
+    if (clearQueue) {
+      this.setSpeakingPlayerId(null);
+    }
+  }
+
+  pickSupportedVoiceMime() {
+    if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+      return "";
+    }
+    const candidates = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
+    return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+  }
+
+  updateVoiceRecordingUi(recording, elapsedMs = 0) {
+    const btn = document.getElementById("btn-voice-mic");
+    if (btn) btn.classList.toggle("recording", recording);
+    const pill = document.getElementById("voice-rec-pill");
+    if (pill) {
+      if (recording) {
+        pill.hidden = false;
+        const sec = (Math.max(0, elapsedMs) / 1000).toFixed(1);
+        pill.innerHTML = `<span class="voice-rec-dot"></span><span>Đang thu âm ${sec}s • Thả để gửi</span>`;
+      } else {
+        pill.hidden = true;
+      }
+    }
+  }
+
+  async startVoiceRecording() {
+    if (this.isRecordingVoice || !this.activeRoomId || !this.activeHostUid) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      this.showToast("Trình duyệt không hỗ trợ ghi âm micro.");
+      return;
+    }
+
+    this.isRecordingVoice = true;
+    this.voiceRecCancelFlag = false;
+    this.voiceChunks = [];
+    this.voiceRecStartMs = Date.now();
+    this.updateVoiceRecordingUi(true, 0);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
+      });
+
+      if (!this.isRecordingVoice || this.voiceRecCancelFlag) {
+        stream.getTracks().forEach((t) => t.stop());
+        this.finishVoiceRecordingCleanup();
+        return;
+      }
+
+      const preferredMime = this.pickSupportedVoiceMime();
+      const opts = { audioBitsPerSecond: 24000 };
+      if (preferredMime) opts.mimeType = preferredMime;
+
+      const recorder = new MediaRecorder(stream, opts);
+      this.voiceStream = stream;
+      this.voiceRecorder = recorder;
+      this.voiceRecMime = preferredMime || recorder.mimeType || "audio/webm";
+      this.voiceRecStartMs = Date.now();
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) this.voiceChunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const elapsedMs = Date.now() - this.voiceRecStartMs;
+        const cancelled = this.voiceRecCancelFlag;
+        const chunks = this.voiceChunks.slice();
+        const rawMime = (this.voiceRecMime || "audio/webm").split(";")[0] === "audio/webm" && this.voiceRecMime.includes("opus")
+          ? "audio/webm;codecs=opus"
+          : (this.voiceRecMime || "audio/webm").split(";")[0];
+
+        stream.getTracks().forEach((t) => t.stop());
+        this.finishVoiceRecordingCleanup();
+
+        if (cancelled) return;
+        if (elapsedMs < 350 || chunks.length === 0) {
+          this.showToast("Giữ nút mic lâu hơn một chút để gửi tin nhắn thoại.");
+          return;
+        }
+
+        const blob = new Blob(chunks, { type: rawMime });
+        if (blob.size < 64) return;
+        try {
+          const base64 = await this.blobToBase64(blob);
+          if (base64.length > 315000) {
+            this.showToast("Đoạn ghi âm hơi dài, vui lòng nói ngắn hơn 15 giây.");
+            return;
+          }
+          const snap = this.state.snapshot;
+          const selfName = snap?.players.find((p) => p.id === snap.selfPlayerId)?.name || this.state.savedPlayerName;
+          await this.service.sendVoiceNote({
+            roomId: this.activeRoomId,
+            hostUid: this.activeHostUid,
+            senderName: selfName,
+            mimeType: rawMime,
+            audioBase64: base64,
+            durationMs: Math.min(16000, Math.max(300, Math.round(elapsedMs))),
+            memberUids: this.currentMemberUids
+          });
+        } catch (err) {
+          this.showToast(`Không gửi được tin nhắn thoại: ${err?.message || "Lỗi mạng"}`);
+        }
+      };
+
+      if (navigator.vibrate) {
+        try { navigator.vibrate(25); } catch {}
+      }
+
+      recorder.start();
+      this.voiceRecTimer = setInterval(() => {
+        const elapsed = Date.now() - this.voiceRecStartMs;
+        this.updateVoiceRecordingUi(true, elapsed);
+        if (elapsed >= 15000) {
+          this.stopVoiceRecording(false);
+        }
+      }, 100);
+    } catch {
+      this.finishVoiceRecordingCleanup();
+      this.showToast("Không thể truy cập micro. Hãy cấp quyền Micro trong trình duyệt.");
+    }
+  }
+
+  stopVoiceRecording(cancel = false) {
+    if (!this.isRecordingVoice) return;
+    this.voiceRecCancelFlag = Boolean(cancel);
+    if (this.voiceRecTimer) {
+      clearInterval(this.voiceRecTimer);
+      this.voiceRecTimer = null;
+    }
+    if (this.voiceRecorder && this.voiceRecorder.state !== "inactive") {
+      try {
+        this.voiceRecorder.stop();
+      } catch {
+        this.finishVoiceRecordingCleanup();
+      }
+    } else {
+      this.finishVoiceRecordingCleanup();
+    }
+  }
+
+  finishVoiceRecordingCleanup() {
+    if (this.voiceRecTimer) {
+      clearInterval(this.voiceRecTimer);
+      this.voiceRecTimer = null;
+    }
+    if (this.voiceStream) {
+      try {
+        this.voiceStream.getTracks().forEach((t) => t.stop());
+      } catch {}
+      this.voiceStream = null;
+    }
+    this.voiceRecorder = null;
+    this.voiceChunks = [];
+    this.isRecordingVoice = false;
+    this.updateVoiceRecordingUi(false, 0);
+    if (this.pendingRenderAfterVoice) {
+      this.pendingRenderAfterVoice = false;
+      this.render();
+    }
+  }
+
+  blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error("Lỗi đọc âm thanh"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
   _syncDefaultRaiseSlider(snap) {
     const self = snap.players.find((p) => p.id === snap.selfPlayerId);
     if (!self) return;
@@ -1151,6 +1451,12 @@ class CafePokerWebApp {
     this.unsubPrivateHand = null;
     this.unsubMessages?.();
     this.unsubMessages = null;
+    this.unsubVoiceNotes?.();
+    this.unsubVoiceNotes = null;
+    this.stopVoiceRecording(true);
+    this.stopCurrentVoiceAudio(true);
+    this.seenVoiceNoteIds.clear();
+    this.initialVoiceNotesLoaded = false;
     clearInterval(this.hostTimerInterval);
     this.hostTimerInterval = null;
 
@@ -1723,11 +2029,13 @@ class CafePokerWebApp {
             ? `<div class="playing-card-back"></div><div class="playing-card-back"></div>`
             : "";
 
+        const isSpeaking = this.speakingPlayerId === p.id;
         return `
-          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${p.folded || p.eliminated ? "folded" : ""}">
+          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${isSpeaking ? "speaking" : ""} ${p.folded || p.eliminated ? "folded" : ""}" data-seat-id="${esc(p.id)}">
             <div class="row-between">
               <strong style="font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</strong>
               <div class="row" style="gap:3px;">
+                <span class="speaker-badge" data-speaker-badge="${esc(p.id)}" ${isSpeaking ? "" : "hidden"} title="Đang phát tin nhắn thoại">🔊</span>
                 ${p.dealer ? `<span class="pill gold" style="padding:2px 6px;">D</span>` : ""}
                 ${p.smallBlind ? `<span class="pill" style="padding:2px 5px;">SB</span>` : ""}
                 ${p.bigBlind ? `<span class="pill" style="padding:2px 5px;">BB</span>` : ""}
@@ -1860,9 +2168,11 @@ class CafePokerWebApp {
               💬
               ${this.state.unreadChatCount > 0 ? `<span class="badge-count">${this.state.unreadChatCount}</span>` : ""}
             </button>
+            <button class="icon-btn gold mic-btn" id="btn-voice-mic" title="Nhấn giữ để gửi tin nhắn thoại">🎙️</button>
             <button class="icon-btn danger" id="btn-leave-room" title="Rời phòng">✕</button>
           </div>
         </header>
+        <div class="voice-rec-pill" id="voice-rec-pill" hidden></div>
 
         <div class="table-content">
           ${chipReqBannerHtml}
@@ -2006,13 +2316,17 @@ class CafePokerWebApp {
             : "";
 
         const isJustPlayed = snap.samLastPlayPlayerId === p.id && snap.communityCards.length > 0;
+        const isSpeaking = this.speakingPlayerId === p.id;
         return `
-          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${isJustPlayed ? "just-played" : ""} ${p.hasPassed || p.eliminated ? "folded" : ""}" data-seat-id="${esc(p.id)}">
+          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${isJustPlayed ? "just-played" : ""} ${isSpeaking ? "speaking" : ""} ${p.hasPassed || p.eliminated ? "folded" : ""}" data-seat-id="${esc(p.id)}">
             <div class="row-between">
               <strong style="font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</strong>
-              <span class="pill ${cardCount === 1 && isPlaying ? "crimson" : "mint"} mono">
-                🃏 ${cardCount}${cardCount === 1 && isPlaying ? " • BÁO 1!" : " lá"}
-              </span>
+              <div class="row" style="gap:4px;">
+                <span class="speaker-badge" data-speaker-badge="${esc(p.id)}" ${isSpeaking ? "" : "hidden"} title="Đang phát tin nhắn thoại">🔊</span>
+                <span class="pill ${cardCount === 1 && isPlaying ? "crimson" : "mint"} mono">
+                  🃏 ${cardCount}${cardCount === 1 && isPlaying ? " • BÁO 1!" : " lá"}
+                </span>
+              </div>
             </div>
             <div class="row-between">
               <span class="mono" style="color:var(--gold);font-size:0.86rem;font-weight:700;">🪙 ${formatChips(p.chips)}</span>
@@ -2072,9 +2386,11 @@ class CafePokerWebApp {
               💬
               ${this.state.unreadChatCount > 0 ? `<span class="badge-count">${this.state.unreadChatCount}</span>` : ""}
             </button>
+            <button class="icon-btn gold mic-btn" id="btn-voice-mic" title="Nhấn giữ để gửi tin nhắn thoại">🎙️</button>
             <button class="icon-btn danger" id="btn-leave-room" title="Rời phòng">✕</button>
           </div>
         </header>
+        <div class="voice-rec-pill" id="voice-rec-pill" hidden></div>
 
         <div class="table-content">
           ${chipReqBannerHtml}
@@ -2286,6 +2602,12 @@ class CafePokerWebApp {
       this.lastRenderedTableKey = null;
       this.root.innerHTML = this.renderAccessGateScreen();
       this.bindEvents();
+      return;
+    }
+
+    if (this.isRecordingVoice && this.state.screen === "TABLE" && this.state.snapshot) {
+      this.pendingRenderAfterVoice = true;
+      this.patchTableTimersOnly(this.state.snapshot);
       return;
     }
 
@@ -2523,6 +2845,30 @@ class CafePokerWebApp {
       const cards = sortSamCardCodes([...this.state.samSelectedCards]);
       if (cards.length > 0) this.sendAction("SAM_PLAY", null, cards);
     });
+
+    // Push-to-talk voice mic button
+    const micBtn = document.getElementById("btn-voice-mic");
+    if (micBtn) {
+      micBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+      micBtn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        try {
+          micBtn.setPointerCapture(e.pointerId);
+        } catch {}
+        this.startVoiceRecording();
+      });
+      const releaseMic = (e) => {
+        if (this.isRecordingVoice) {
+          e.preventDefault();
+          this.stopVoiceRecording(false);
+        }
+      };
+      micBtn.addEventListener("pointerup", releaseMic);
+      micBtn.addEventListener("pointercancel", releaseMic);
+      micBtn.addEventListener("lostpointercapture", () => {
+        if (this.isRecordingVoice) this.stopVoiceRecording(false);
+      });
+    }
 
     // Chat
     on("btn-open-chat", "click", () => {

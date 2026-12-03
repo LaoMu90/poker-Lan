@@ -4,6 +4,7 @@ import com.example.poker.model.ChatMessage
 import com.example.poker.model.ChipRequest
 import com.example.poker.model.PlayerView
 import com.example.poker.model.TableSnapshot
+import com.example.poker.model.VoiceNote
 import com.example.poker.model.WinnerInfo
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -41,6 +42,9 @@ class OnlinePokerRepository(
 
     private fun messagesCollection(roomId: String) =
         roomDoc(roomId).collection("messages")
+
+    private fun voiceNotesCollection(roomId: String) =
+        roomDoc(roomId).collection("voice_notes")
 
     fun observeOpenRooms(): Flow<List<OnlineRoomListing>> {
         requireUserId()
@@ -416,6 +420,56 @@ class OnlinePokerRepository(
         }
     }
 
+    suspend fun sendVoiceNote(
+        roomId: String,
+        hostUid: String,
+        senderName: String,
+        mimeType: String,
+        audioBase64: String,
+        durationMs: Int,
+        memberUids: List<String>
+    ): Result<Unit> {
+        if (audioBase64.length < 16 || audioBase64.length > 320_000) {
+            return Result.failure(IllegalArgumentException("Đoạn ghi âm không hợp lệ hoặc quá dài."))
+        }
+        val noteId = "vn_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "online_rooms/$roomId/voice_notes/$noteId"
+        return try {
+            val uid = requireUserId()
+            val members = (memberUids + uid).distinct().take(8)
+            val payload = hashMapOf<String, Any>(
+                "roomId" to roomId,
+                "hostUid" to hostUid,
+                "senderUid" to uid,
+                "senderName" to senderName.trim().take(30).ifEmpty { "Người chơi" },
+                "mimeType" to mimeType,
+                "audioBase64" to audioBase64,
+                "durationMs" to durationMs.coerceIn(200, 20_000),
+                "memberUids" to members,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            voiceNotesCollection(roomId).document(noteId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeVoiceNotes(roomId: String): Flow<List<VoiceNote>> {
+        val uid = requireUserId()
+        return voiceNotesCollection(roomId)
+            .whereArrayContains("memberUids", uid)
+            .snapshots()
+            .map { query ->
+                query.documents
+                    .mapNotNull { doc -> parseVoiceNote(doc) }
+                    .sortedBy { it.timestampMs }
+            }
+    }
+
     // --- Serialization helpers ---
 
     private fun serializePlayers(players: List<PlayerView>): List<Map<String, Any>> {
@@ -659,6 +713,22 @@ class OnlinePokerRepository(
             text = text,
             timestampMs = timestampMs,
             isSystem = doc.getBoolean("systemMessage") ?: false
+        )
+    }
+
+    private fun parseVoiceNote(doc: DocumentSnapshot): VoiceNote? {
+        val base64 = doc.getString("audioBase64") ?: return null
+        if (base64.isBlank()) return null
+        val timestampMs = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.toDate()?.time ?: System.currentTimeMillis()
+        return VoiceNote(
+            id = doc.id,
+            senderId = doc.getString("senderUid") ?: "",
+            senderName = doc.getString("senderName") ?: "Người chơi",
+            mimeType = doc.getString("mimeType") ?: "audio/mp4",
+            audioBase64 = base64,
+            durationMs = (doc.get("durationMs") as? Number)?.toInt() ?: 1500,
+            timestampMs = timestampMs
         )
     }
 }

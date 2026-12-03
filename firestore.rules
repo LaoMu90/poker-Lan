@@ -140,6 +140,25 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function voiceNoteAllowedKeys() {
+      return [
+        'roomId', 'hostUid', 'senderUid', 'senderName',
+        'mimeType', 'audioBase64', 'durationMs', 'memberUids', 'createdAt'
+      ];
+    }
+
+    function isValidVoiceNote(data, roomId) {
+      return data.roomId is string && data.roomId == roomId &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 30 &&
+             data.mimeType in ['audio/mp4', 'audio/webm', 'audio/webm;codecs=opus', 'audio/ogg', 'audio/aac', 'audio/3gpp'] &&
+             data.audioBase64 is string && data.audioBase64.size() >= 16 && data.audioBase64.size() <= 320000 &&
+             data.durationMs is int && data.durationMs >= 200 && data.durationMs <= 20000 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 8 && data.memberUids[0] is string &&
+             isValidTimestamp(data.createdAt);
+    }
+
     match /online_rooms/{roomId} {
       allow get: if isSignedIn() &&
                     isValidId(roomId) &&
@@ -301,6 +320,36 @@ service cloud.firestore {
                          isValidId(roomId) &&
                          isValidId(messageId) &&
                          request.auth.uid == existing().hostUid;
+      }
+
+      // Real-time push-to-talk voice notes (member-scoped, immutable, bounded payload)
+      match /voice_notes/{noteId} {
+        allow get: if isSignedIn() &&
+                      isValidId(roomId) &&
+                      isValidId(noteId) &&
+                      request.auth.uid in existing().memberUids;
+
+        allow list: if isSignedIn() &&
+                       request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(noteId) &&
+                         incoming().keys().hasAll(voiceNoteAllowedKeys()) &&
+                         incoming().keys().hasOnly(voiceNoteAllowedKeys()) &&
+                         isValidVoiceNote(incoming(), roomId) &&
+                         incoming().senderUid == request.auth.uid &&
+                         exists(/databases/$(database)/documents/online_rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomId)).data.hostUid == incoming().hostUid &&
+                         request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomId)).data.memberUids &&
+                         request.auth.uid in incoming().memberUids;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(noteId) &&
+                         (request.auth.uid == existing().hostUid || request.auth.uid == existing().senderUid);
       }
     }
   }

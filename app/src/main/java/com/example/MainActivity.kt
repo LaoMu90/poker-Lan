@@ -133,6 +133,7 @@ private fun OnlineAuthenticatedFlow(
                 val repo = OnlinePokerRepository(db = db, auth = Firebase.auth)
                 val prefs = PlayerPrefsStore(appContext)
                 OnlinePokerViewModel(
+                    appContext = appContext,
                     repository = repo,
                     prefsStore = prefs,
                     currentUserId = userId,
@@ -237,6 +238,7 @@ private fun OnlineAuthenticatedFlow(
                             isHost = uiState.isHost,
                             unreadChatCount = uiState.unreadChatCount,
                             latestChatToast = uiState.latestChatToast,
+                            speakingPlayerId = uiState.speakingPlayerId,
                             onAction = { action, amount, cards ->
                                 onlineViewModel.sendAction(action, amount, cards)
                             },
@@ -246,6 +248,8 @@ private fun OnlineAuthenticatedFlow(
                             onApproveChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = true) },
                             onRejectChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = false) },
                             onOpenChat = { onlineViewModel.setChatOpen(true) },
+                            onSendVoiceNote = onlineViewModel::sendVoiceNote,
+                            onVoiceHint = onlineViewModel::showInfo,
                             onLeaveOrClose = onlineViewModel::leaveOrCloseRoom
                         )
                     } else {
@@ -254,6 +258,7 @@ private fun OnlineAuthenticatedFlow(
                             isHost = uiState.isHost,
                             unreadChatCount = uiState.unreadChatCount,
                             latestChatToast = uiState.latestChatToast,
+                            speakingPlayerId = uiState.speakingPlayerId,
                             onAction = { action, amount ->
                                 onlineViewModel.sendAction(action, amount)
                             },
@@ -263,6 +268,8 @@ private fun OnlineAuthenticatedFlow(
                             onApproveChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = true) },
                             onRejectChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = false) },
                             onOpenChat = { onlineViewModel.setChatOpen(true) },
+                            onSendVoiceNote = onlineViewModel::sendVoiceNote,
+                            onVoiceHint = onlineViewModel::showInfo,
                             onLeaveOrClose = onlineViewModel::leaveOrCloseRoom
                         )
                     }
@@ -403,6 +410,7 @@ fun LanPokerApp(
                             isHost = uiState.isHost,
                             unreadChatCount = uiState.unreadChatCount,
                             latestChatToast = uiState.latestChatToast,
+                            speakingPlayerId = uiState.speakingPlayerId,
                             onAction = { action, amount, cards ->
                                 viewModel.sendAction(action, amount, cards)
                             },
@@ -412,6 +420,8 @@ fun LanPokerApp(
                             onApproveChipRequest = { id -> viewModel.resolveChipRequest(id, approved = true) },
                             onRejectChipRequest = { id -> viewModel.resolveChipRequest(id, approved = false) },
                             onOpenChat = { viewModel.setChatOpen(true) },
+                            onSendVoiceNote = viewModel::sendVoiceNote,
+                            onVoiceHint = viewModel::showInfo,
                             onLeaveOrClose = viewModel::leaveOrCloseRoom
                         )
                     } else {
@@ -420,6 +430,7 @@ fun LanPokerApp(
                             isHost = uiState.isHost,
                             unreadChatCount = uiState.unreadChatCount,
                             latestChatToast = uiState.latestChatToast,
+                            speakingPlayerId = uiState.speakingPlayerId,
                             onAction = { action, amount ->
                                 viewModel.sendAction(action, amount)
                             },
@@ -429,6 +440,8 @@ fun LanPokerApp(
                             onApproveChipRequest = { id -> viewModel.resolveChipRequest(id, approved = true) },
                             onRejectChipRequest = { id -> viewModel.resolveChipRequest(id, approved = false) },
                             onOpenChat = { viewModel.setChatOpen(true) },
+                            onSendVoiceNote = viewModel::sendVoiceNote,
+                            onVoiceHint = viewModel::showInfo,
                             onLeaveOrClose = viewModel::leaveOrCloseRoom
                         )
                     }

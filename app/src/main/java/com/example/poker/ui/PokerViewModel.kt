@@ -16,6 +16,7 @@ import com.example.poker.network.LanRoomDiscovery
 import com.example.poker.network.NetworkUtils
 import com.example.poker.network.PokerLanClient
 import com.example.poker.network.PokerLanServer
+import com.example.poker.ui.util.VoiceNoteAudioManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,6 +48,7 @@ data class PokerUiState(
     val unreadChatCount: Int = 0,
     val isChatOpen: Boolean = false,
     val latestChatToast: ChatMessage? = null,
+    val speakingPlayerId: String? = null,
     val errorMessage: String? = null,
     val infoMessage: String? = null
 )
@@ -55,6 +57,7 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsStore = PlayerPrefsStore(application.applicationContext)
     private val roomDiscovery = LanRoomDiscovery(application.applicationContext)
+    private val voiceAudioManager = VoiceNoteAudioManager(application.applicationContext)
 
     private var lanServer: PokerLanServer? = null
     private var lanClient: PokerLanClient? = null
@@ -80,6 +83,11 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             roomDiscovery.isScanning.collect { scanning ->
                 _uiState.update { it.copy(isScanningRooms = scanning) }
+            }
+        }
+        viewModelScope.launch {
+            voiceAudioManager.speakingPlayerId.collect { speakerId ->
+                _uiState.update { it.copy(speakingPlayerId = speakerId) }
             }
         }
     }
@@ -299,6 +307,16 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun sendVoiceNote(mimeType: String, audioBase64: String, durationMs: Int) {
+        val server = lanServer
+        val client = lanClient
+        if (server != null) {
+            viewModelScope.launch { server.sendHostVoice(mimeType, audioBase64, durationMs) }
+        } else if (client != null) {
+            client.sendVoice(mimeType, audioBase64, durationMs)
+        }
+    }
+
     fun requestOrAddChips(amount: Int, note: String = "") {
         val server = lanServer
         val client = lanClient
@@ -381,6 +399,13 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             launch {
+                server.incomingVoiceNote.collect { note ->
+                    if (note.senderId != server.hostPlayerId) {
+                        voiceAudioManager.enqueuePlayback(note)
+                    }
+                }
+            }
+            launch {
                 server.autoClosedReason.collect { reason ->
                     if (reason != null) {
                         tearDownSessionInternal()
@@ -414,6 +439,14 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
                 client.chatMessages.collect { messages ->
                     val myId = _uiState.value.snapshot?.selfPlayerId.orEmpty()
                     applyChatUpdate(messages, myId)
+                }
+            }
+            launch {
+                client.incomingVoiceNote.collect { note ->
+                    val myId = _uiState.value.snapshot?.selfPlayerId.orEmpty()
+                    if (note.senderId != myId) {
+                        voiceAudioManager.enqueuePlayback(note)
+                    }
                 }
             }
             launch {
@@ -490,6 +523,7 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
     private fun tearDownSessionInternal() {
         sessionCollectorJob?.cancel()
         sessionCollectorJob = null
+        voiceAudioManager.stopAllPlayback()
         lanServer?.stop()
         lanServer = null
         lanClient?.disconnect()
@@ -500,5 +534,6 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         roomDiscovery.stopScanning()
         tearDownSessionInternal()
+        voiceAudioManager.release()
     }
 }

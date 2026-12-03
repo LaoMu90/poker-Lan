@@ -100,6 +100,23 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
       "required": ["roomId", "hostUid", "senderUid", "senderName", "text", "systemMessage", "memberUids", "createdAt"]
+    },
+    "RoomVoiceNote": {
+      "title": "RoomVoiceNote",
+      "description": "Short push-to-talk audio clip sent by a seated player and auto-played for other room members.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "mimeType": { "type": "string", "enum": ["audio/mp4", "audio/webm", "audio/webm;codecs=opus", "audio/ogg", "audio/aac", "audio/3gpp"] },
+        "audioBase64": { "type": "string", "description": "Base64-encoded short compressed audio clip (<= 320000 chars)." },
+        "durationMs": { "type": "integer", "description": "Recorded clip duration in milliseconds (200..20000)." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (<= 8) for rule-enforced list queries." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["roomId", "hostUid", "senderUid", "senderName", "mimeType", "audioBase64", "durationMs", "memberUids", "createdAt"]
     }
   },
   "firestore": {
@@ -118,6 +135,10 @@
     "/online_rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/RoomChatMessage" },
       "description": "Real-time table chat messages scoped to room members."
+    },
+    "/online_rooms/{roomId}/voice_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/RoomVoiceNote" },
+      "description": "Short push-to-talk voice messages scoped to room members."
     }
   }
 }

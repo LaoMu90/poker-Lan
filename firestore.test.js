@@ -495,4 +495,71 @@ describe("Cafe Poker Firestore Security Rules", () => {
       )
     );
   });
+
+  it("enforces member-scoped immutable push-to-talk voice_notes with bounded payloads", async () => {
+    const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+    const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+    const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+    await assertSucceeds(hostDb.collection("online_rooms").doc(ROOM_ID).set(validRoomPayload()));
+    await assertSucceeds(
+      hostDb.collection("online_rooms").doc(ROOM_ID).update({
+        memberUids: [HOST_UID, BOB_UID],
+        playerCount: 2,
+        updatedAt: pastDate(1000),
+      })
+    );
+
+    const voiceRef = (db, id) =>
+      db.collection("online_rooms").doc(ROOM_ID).collection("voice_notes").doc(id);
+
+    const validVoice = (overrides = {}) => ({
+      roomId: ROOM_ID,
+      hostUid: HOST_UID,
+      senderUid: BOB_UID,
+      senderName: "Lan Player",
+      mimeType: "audio/mp4",
+      audioBase64: "AAAAIGZ0eXBpc29tAAACAGlzb21pc28y",
+      durationMs: 2400,
+      memberUids: [HOST_UID, BOB_UID],
+      createdAt: pastDate(500),
+      ...overrides,
+    });
+
+    // Non-member cannot create voice note
+    await assertFails(
+      voiceRef(charlieDb, "voice_intruder").set(
+        validVoice({ senderUid: CHARLIE_UID, memberUids: [HOST_UID, BOB_UID, CHARLIE_UID] })
+      )
+    );
+
+    // Invalid mimeType rejected
+    await assertFails(
+      voiceRef(bobDb, "voice_bad_mime").set(validVoice({ mimeType: "text/html" }))
+    );
+
+    // Out-of-range duration rejected
+    await assertFails(
+      voiceRef(bobDb, "voice_too_long").set(validVoice({ durationMs: 30000 }))
+    );
+
+    // Member sends valid voice note
+    await assertSucceeds(voiceRef(bobDb, "voice_bob_1").set(validVoice()));
+
+    // Host can list and read member-scoped voice notes
+    await assertSucceeds(
+      hostDb
+        .collection("online_rooms")
+        .doc(ROOM_ID)
+        .collection("voice_notes")
+        .where("memberUids", "array-contains", HOST_UID)
+        .get()
+    );
+
+    // Non-member cannot read voice note
+    await assertFails(voiceRef(charlieDb, "voice_bob_1").get());
+
+    // Voice notes are immutable (no updates)
+    await assertFails(voiceRef(bobDb, "voice_bob_1").update({ durationMs: 3000 }));
+  });
 });

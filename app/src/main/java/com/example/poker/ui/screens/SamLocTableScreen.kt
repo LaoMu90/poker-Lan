@@ -96,8 +96,12 @@ import com.example.poker.model.TableSnapshot
 import com.example.poker.ui.components.HandResultSpotlightCard
 import com.example.poker.ui.components.HostChipRequestsListDialog
 import com.example.poker.ui.components.HostPendingChipBanner
+import androidx.compose.runtime.mutableLongStateOf
 import com.example.poker.ui.components.PlayingCardView
+import com.example.poker.ui.components.PushToTalkMicButton
 import com.example.poker.ui.components.RequestChipsDialog
+import com.example.poker.ui.components.SpeakingSpeakerBadge
+import com.example.poker.ui.components.VoiceRecordingPill
 import com.example.ui.theme.AmberTimer
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.BrassGoldContainer
@@ -120,6 +124,7 @@ fun SamLocTableScreen(
     isHost: Boolean,
     unreadChatCount: Int,
     latestChatToast: ChatMessage?,
+    speakingPlayerId: String? = null,
     onAction: (PlayerActionType, Int?, List<String>) -> Unit,
     onDealNextHand: () -> Unit,
     onResetMatch: () -> Unit,
@@ -127,6 +132,8 @@ fun SamLocTableScreen(
     onApproveChipRequest: (requestId: String) -> Unit,
     onRejectChipRequest: (requestId: String) -> Unit,
     onOpenChat: () -> Unit,
+    onSendVoiceNote: (mimeType: String, audioBase64: String, durationMs: Int) -> Unit = { _, _, _ -> },
+    onVoiceHint: (String) -> Unit = {},
     onLeaveOrClose: () -> Unit
 ) {
     var showLeaveDialog by remember { mutableStateOf(false) }
@@ -134,6 +141,8 @@ fun SamLocTableScreen(
     var showHostChipQueueDialog by remember { mutableStateOf(false) }
     var dismissedResultHand by remember { mutableStateOf(-1) }
     var selectedCodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var voiceElapsedMs by remember { mutableLongStateOf(0L) }
 
     BackHandler { showLeaveDialog = true }
 
@@ -278,8 +287,25 @@ fun SamLocTableScreen(
                     }
                 },
                 onOpenChat = onOpenChat,
+                onSendVoiceNote = onSendVoiceNote,
+                onVoiceHint = onVoiceHint,
+                onRecordingStateChanged = { rec, ms ->
+                    isRecordingVoice = rec
+                    voiceElapsedMs = ms
+                },
                 onLeaveClick = { showLeaveDialog = true }
             )
+
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                VoiceRecordingPill(
+                    isRecording = isRecordingVoice,
+                    elapsedMs = voiceElapsedMs,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                )
+            }
 
             // 2. Host pending chip approval banner (mid-game instant approval)
             if (isHost && snapshot.pendingChipRequests.isNotEmpty()) {
@@ -305,6 +331,7 @@ fun SamLocTableScreen(
                         isActiveTurn = snapshot.activePlayerId == opp.id && snapshot.gameStage == GameStage.SAM_PLAYING,
                         isBaoSam = snapshot.samBaoSamPlayerId == opp.id,
                         isJustPlayed = snapshot.samLastPlayPlayerId == opp.id && snapshot.communityCards.isNotEmpty(),
+                        isSpeaking = speakingPlayerId == opp.id,
                         turnRemainingSec = snapshot.turnRemainingSeconds,
                         revealCards = isHandOver,
                         modifier = Modifier.onGloballyPositioned { coords ->
@@ -914,6 +941,9 @@ private fun SamTopBar(
     pendingChipCount: Int,
     onChipAction: () -> Unit,
     onOpenChat: () -> Unit,
+    onSendVoiceNote: (String, String, Int) -> Unit,
+    onVoiceHint: (String) -> Unit,
+    onRecordingStateChanged: (Boolean, Long) -> Unit,
     onLeaveClick: () -> Unit
 ) {
     Row(
@@ -1011,6 +1041,14 @@ private fun SamTopBar(
                 }
             }
 
+            PushToTalkMicButton(
+                onVoiceClipRecorded = { clip ->
+                    onSendVoiceNote(clip.mimeType, clip.audioBase64, clip.durationMs)
+                },
+                onHint = onVoiceHint,
+                onRecordingStateChanged = onRecordingStateChanged
+            )
+
             IconButton(
                 onClick = onLeaveClick,
                 modifier = Modifier.testTag("sam_leave_button")
@@ -1031,12 +1069,14 @@ private fun SamOpponentSeatCard(
     isActiveTurn: Boolean,
     isBaoSam: Boolean,
     isJustPlayed: Boolean,
+    isSpeaking: Boolean,
     turnRemainingSec: Int,
     revealCards: Boolean,
     modifier: Modifier = Modifier
 ) {
     val oneCardWarning = player.cardCount == 1 && !revealCards && !player.isEliminated
     val borderColor = when {
+        isSpeaking -> MintTeal
         isBaoSam -> AmberTimer
         oneCardWarning -> CrimsonBet
         isActiveTurn -> BrassGold
@@ -1045,12 +1085,12 @@ private fun SamOpponentSeatCard(
     }
 
     Surface(
-        color = ObsidianSurface.copy(alpha = if (player.hasPassed) 0.65f else 0.92f),
+        color = ObsidianSurface.copy(alpha = if (player.hasPassed && !isSpeaking) 0.65f else 0.92f),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(if (isActiveTurn || oneCardWarning || isBaoSam || isJustPlayed) 1.6.dp else 1.dp, borderColor),
+        border = BorderStroke(if (isSpeaking) 2.2.dp else if (isActiveTurn || oneCardWarning || isBaoSam || isJustPlayed) 1.6.dp else 1.dp, borderColor),
         modifier = modifier
             .widthIn(min = 122.dp, max = 165.dp)
-            .alpha(if (player.isConnected) 1f else 0.55f)
+            .alpha(if (player.isConnected || isSpeaking) 1f else 0.55f)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1069,7 +1109,10 @@ private fun SamOpponentSeatCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (isActiveTurn) {
+                if (isSpeaking) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SpeakingSpeakerBadge(isSpeaking = true)
+                } else if (isActiveTurn) {
                     Text(
                         text = "${turnRemainingSec}s",
                         style = MaterialTheme.typography.labelSmall.copy(

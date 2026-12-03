@@ -938,4 +938,104 @@ input {
   flex: 1;
 }
 
+/* Push-to-Talk Voice Chat & Active Speaker Indicator */
+.mic-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.mic-btn.recording {
+  background: var(--crimson);
+  color: #fff;
+  border-color: #fca5a5;
+  transform: scale(1.1);
+  box-shadow: 0 0 0 6px rgba(232, 74, 74, 0.34);
+  animation: micRecPulse 0.75s ease-in-out infinite alternate;
+}
+
+@keyframes micRecPulse {
+  from { box-shadow: 0 0 0 3px rgba(232, 74, 74, 0.45); }
+  to { box-shadow: 0 0 0 10px rgba(232, 74, 74, 0.12); }
+}
+
+.voice-rec-pill {
+  position: fixed;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 15px;
+  border-radius: 999px;
+  background: rgba(34, 11, 14, 0.94);
+  border: 1.5px solid rgba(239, 68, 68, 0.85);
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.voice-rec-pill[hidden] {
+  display: none;
+}
+
+.voice-rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #ef4444;
+  animation: recDotBlink 0.7s ease-in-out infinite alternate;
+}
+
+@keyframes recDotBlink {
+  from { opacity: 0.45; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1.2); }
+}
+
+.seat-card.speaking {
+  border-color: var(--mint) !important;
+  opacity: 1 !important;
+  box-shadow: 0 0 0 2.5px rgba(60, 209, 158, 0.55), 0 0 18px rgba(60, 209, 158, 0.32);
+  animation: speakerSeatGlow 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes speakerSeatGlow {
+  from { box-shadow: 0 0 0 2px rgba(60, 209, 158, 0.45), 0 0 10px rgba(60, 209, 158, 0.2); }
+  to { box-shadow: 0 0 0 3.5px rgba(226, 180, 84, 0.65), 0 0 22px rgba(60, 209, 158, 0.45); }
+}
+
+.speaker-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--mint), #22c55e);
+  color: #041a12;
+  border: 1px solid var(--gold);
+  font-size: 0.76rem;
+  font-weight: 800;
+  line-height: 1.1;
+  box-shadow: 0 2px 10px rgba(60, 209, 158, 0.45);
+  animation: speakerIconPulse 0.45s ease-in-out infinite alternate;
+}
+
+.speaker-badge[hidden] {
+  display: none;
+}
+
+@keyframes speakerIconPulse {
+  from { transform: scale(0.92); }
+  to { transform: scale(1.14); }
+}
+
+
 

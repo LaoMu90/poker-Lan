@@ -147,6 +147,10 @@ export class OnlineFirebaseService {
     return collection(this.db, "online_rooms", roomId, "messages");
   }
 
+  voiceNotesCol(roomId) {
+    return collection(this.db, "online_rooms", roomId, "voice_notes");
+  }
+
   messageRef(roomId, msgId) {
     return doc(this.db, "online_rooms", roomId, "messages", msgId);
   }
@@ -498,6 +502,64 @@ export class OnlineFirebaseService {
     } catch {
       // non-fatal
     }
+  }
+
+  async sendVoiceNote({ roomId, hostUid, senderName, mimeType, audioBase64, durationMs, memberUids }) {
+    const cleanB64 = String(audioBase64 || "");
+    if (cleanB64.length < 16 || cleanB64.length > 320000) {
+      throw new Error("Đoạn ghi âm không hợp lệ hoặc quá dài.");
+    }
+    const uid = this.requireUid();
+    const noteId = randomId("vn");
+    const members = [...new Set([...(memberUids || []), uid])].slice(0, 8);
+    const allowedMimes = [
+      "audio/mp4",
+      "audio/webm",
+      "audio/webm;codecs=opus",
+      "audio/ogg",
+      "audio/aac",
+      "audio/3gpp"
+    ];
+    const safeMime = allowedMimes.includes(mimeType) ? mimeType : "audio/webm";
+    await setDoc(doc(this.voiceNotesCol(roomId), noteId), {
+      roomId,
+      hostUid,
+      senderUid: uid,
+      senderName: String(senderName || "Người chơi").trim().slice(0, 30) || "Người chơi",
+      mimeType: safeMime,
+      audioBase64: cleanB64,
+      durationMs: Math.max(200, Math.min(20000, Math.floor(Number(durationMs) || 1500))),
+      memberUids: members,
+      createdAt: serverTimestamp()
+    });
+  }
+
+  observeVoiceNotes(roomId, onData, onError) {
+    const uid = this.requireUid();
+    const q = query(this.voiceNotesCol(roomId), where("memberUids", "array-contains", uid));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => {
+            const data = d.data({ serverTimestamps: "estimate" });
+            if (!data.audioBase64) return null;
+            return {
+              id: d.id,
+              senderId: String(data.senderUid || ""),
+              senderName: String(data.senderName || "Người chơi"),
+              mimeType: String(data.mimeType || "audio/mp4"),
+              audioBase64: String(data.audioBase64),
+              durationMs: Math.floor(Number(data.durationMs) || 1500),
+              timestampMs: readTimestampMs(d, "createdAt")
+            };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.timestampMs - b.timestampMs);
+        onData(list);
+      },
+      (err) => onError?.(err)
+    );
   }
 
   _serializePlayers(players) {

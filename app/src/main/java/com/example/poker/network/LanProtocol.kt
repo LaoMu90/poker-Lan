@@ -2,6 +2,7 @@ package com.example.poker.network
 
 import com.example.poker.model.ChatMessage
 import com.example.poker.model.TableSnapshot
+import com.example.poker.model.VoiceNote
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -18,6 +19,8 @@ object LanConstants {
     const val TYPE_ACTION = "ACTION"
     const val TYPE_CHAT_SEND = "CHAT_SEND"
     const val TYPE_CHAT_MSG = "CHAT_MSG"
+    const val TYPE_VOICE_SEND = "VOICE_SEND"
+    const val TYPE_VOICE_MSG = "VOICE_MSG"
     const val TYPE_CHIP_REQ = "CHIP_REQ"
     const val TYPE_CHIP_NOTICE = "CHIP_NOTICE"
     const val TYPE_ROOM_CLOSED = "ROOM_CLOSED"
@@ -45,7 +48,8 @@ data class WireMessage(
     val errorMessage: String? = null,
     val snapshot: TableSnapshot? = null,
     val chatMessage: ChatMessage? = null,
-    val chatHistory: List<ChatMessage>? = null
+    val chatHistory: List<ChatMessage>? = null,
+    val voiceNote: VoiceNote? = null
 )
 
 @JsonClass(generateAdapter = true)

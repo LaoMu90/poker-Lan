@@ -1,5 +1,6 @@
 package com.example.poker.online
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.poker.data.PlayerPrefsStore
@@ -11,6 +12,7 @@ import com.example.poker.model.GameType
 import com.example.poker.model.PlayerActionType
 import com.example.poker.model.RoomConfig
 import com.example.poker.model.TableSnapshot
+import com.example.poker.ui.util.VoiceNoteAudioManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -50,17 +52,21 @@ data class OnlinePokerUiState(
     val isChatOpen: Boolean = false,
     val unreadChatCount: Int = 0,
     val latestChatToast: ChatMessage? = null,
+    val speakingPlayerId: String? = null,
     val errorMessage: String? = null,
     val infoMessage: String? = null
 )
 
 class OnlinePokerViewModel(
+    appContext: Context,
     private val repository: OnlinePokerRepository,
     private val prefsStore: PlayerPrefsStore,
     private val currentUserId: String,
     private val currentUserDisplayName: String,
     initialGameType: GameType = GameType.POKER
 ) : ViewModel() {
+
+    private val voiceAudioManager = VoiceNoteAudioManager(appContext)
 
     private val _uiState = MutableStateFlow(
         OnlinePokerUiState(
@@ -82,6 +88,8 @@ class OnlinePokerViewModel(
     private var lastSyncedHandNumber: Int = -1
     private var seenMessageIds = mutableSetOf<String>()
     private var initialMessagesLoaded = false
+    private var seenVoiceNoteIds = mutableSetOf<String>()
+    private var initialVoiceNotesLoaded = false
 
     private var openRoomsJob: Job? = null
     private var openRoomsPruneJob: Job? = null
@@ -89,6 +97,7 @@ class OnlinePokerViewModel(
     private var hostTimerJob: Job? = null
     private var clientSyncJob: Job? = null
     private var messagesJob: Job? = null
+    private var voiceNotesJob: Job? = null
     private var chatToastJob: Job? = null
     private var lastPlayActivityMs: Long = 0L
     private var isAutoDisbanding: Boolean = false
@@ -105,6 +114,11 @@ class OnlinePokerViewModel(
                     currentSelfDisplayName = resolved
                     _uiState.update { it.copy(savedPlayerName = resolved) }
                 }
+            }
+        }
+        viewModelScope.launch {
+            voiceAudioManager.speakingPlayerId.collect { speakerId ->
+                _uiState.update { it.copy(speakingPlayerId = speakerId) }
             }
         }
         startObservingOpenRooms()
@@ -249,6 +263,7 @@ class OnlinePokerViewModel(
                     }
                     startHostCommandListener(roomCode)
                     startMessagesListener(roomCode)
+                    startVoiceNotesListener(roomCode)
                     startHostTimerLoop(roomCode)
                     postSystemMessage(roomCode, "$cleanName đã tạo phòng Online ($roomCode).")
                 },
@@ -399,6 +414,7 @@ class OnlinePokerViewModel(
             }
             startClientSyncListeners(roomCode)
             startMessagesListener(roomCode)
+            startVoiceNotesListener(roomCode)
         }
     }
 
@@ -720,6 +736,31 @@ class OnlinePokerViewModel(
         }
     }
 
+    private fun startVoiceNotesListener(roomId: String) {
+        voiceNotesJob?.cancel()
+        seenVoiceNoteIds.clear()
+        initialVoiceNotesLoaded = false
+        voiceNotesJob = viewModelScope.launch {
+            repository.observeVoiceNotes(roomId)
+                .catch { e ->
+                    handleFlowFailure(e, OperationType.LIST, "online_rooms/$roomId/voice_notes")
+                }
+                .collect { notes ->
+                    val newNotes = notes.filter { it.id !in seenVoiceNoteIds }
+                    notes.forEach { seenVoiceNoteIds.add(it.id) }
+                    if (!initialVoiceNotesLoaded) {
+                        initialVoiceNotesLoaded = true
+                        return@collect
+                    }
+                    newNotes
+                        .filter { it.senderId != currentUserId }
+                        .forEach { note ->
+                            voiceAudioManager.enqueuePlayback(note)
+                        }
+                }
+        }
+    }
+
     private fun showChatToast(msg: ChatMessage) {
         chatToastJob?.cancel()
         _uiState.update { it.copy(latestChatToast = msg) }
@@ -948,6 +989,29 @@ class OnlinePokerViewModel(
         }
     }
 
+    fun sendVoiceNote(mimeType: String, audioBase64: String, durationMs: Int) {
+        val roomId = activeRoomId ?: return
+        val hostUid = activeHostUid ?: return
+        val senderName = _uiState.value.snapshot?.selfPlayer?.name ?: currentSelfDisplayName
+        val members = currentMemberUids.ifEmpty { listOf(currentUserId) }
+        viewModelScope.launch {
+            val res = repository.sendVoiceNote(
+                roomId = roomId,
+                hostUid = hostUid,
+                senderName = senderName,
+                mimeType = mimeType,
+                audioBase64 = audioBase64,
+                durationMs = durationMs,
+                memberUids = members
+            )
+            res.onFailure { e ->
+                _uiState.update {
+                    it.copy(errorMessage = "Không gửi được tin nhắn thoại: ${e.localizedMessage ?: "Lỗi mạng"}")
+                }
+            }
+        }
+    }
+
     private suspend fun postSystemMessage(roomId: String, text: String) {
         val hostUid = activeHostUid ?: return
         val members = currentMemberUids.ifEmpty { listOf(currentUserId) }
@@ -991,7 +1055,11 @@ class OnlinePokerViewModel(
         hostTimerJob?.cancel()
         clientSyncJob?.cancel()
         messagesJob?.cancel()
+        voiceNotesJob?.cancel()
         chatToastJob?.cancel()
+        voiceAudioManager.stopAllPlayback()
+        seenVoiceNoteIds.clear()
+        initialVoiceNotesLoaded = false
 
         val roomId = activeRoomId
         val hostUid = activeHostUid
@@ -1049,6 +1117,8 @@ class OnlinePokerViewModel(
         hostTimerJob?.cancel()
         clientSyncJob?.cancel()
         messagesJob?.cancel()
+        voiceNotesJob?.cancel()
         chatToastJob?.cancel()
+        voiceAudioManager.release()
     }
 }
