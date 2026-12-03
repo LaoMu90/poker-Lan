@@ -3,6 +3,10 @@ import { SamLocGameEngine, evaluateSamCombo, canBeatSamCombo, sortSamCardCodes }
 import { OnlineFirebaseService, generateRoomCode, sha256Hex } from "./firestore-sync.js";
 
 const PLAYER_NAME_KEY = "cafe_poker_web_player_name_v1";
+const ACCESS_GATE_KEY = "cafe_poker_web_access_unlocked_v1";
+const ACCESS_GATE_HASH = "96bfb8d805185c5df00f07885ca66a7d14d784b5cf2ff1b423f775d80b8098e1";
+const WEB_DISCLAIMER_TEXT =
+  "Ứng dụng chỉ phục vụ mục đích giải trí nội bộ, điểm số hoàn toàn là ảo và không có giá trị quy đổi. Nghiêm cấm sử dụng vào mục đích đánh bạc.";
 const QUICK_CHATS = ["Chơi đẹp!", "All-in thôi!", "Chặt Heo luôn!", "Đợi mình nghĩ xíu", "Báo Sâm nè!", "Ván tiếp nào!"];
 
 function esc(str) {
@@ -23,6 +27,10 @@ class CafePokerWebApp {
     const inviteRoomCode = (params.get("room") || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
 
     this.state = {
+      accessUnlocked: sessionStorage.getItem(ACCESS_GATE_KEY) === "1",
+      gatePasswordInput: "",
+      gateShowPassword: false,
+      gateError: null,
       authReady: false,
       user: null,
       screen: "AUTH", // AUTH | HUB | CREATE | LOBBY | TABLE
@@ -158,6 +166,31 @@ class CafePokerWebApp {
         this.render();
       }
     );
+  }
+
+  async handleGateSubmit(rawPwd) {
+    const cleaned = String(rawPwd ?? this.state.gatePasswordInput ?? "").trim();
+    if (!cleaned) {
+      this.state.gateError = "Vui lòng nhập mật khẩu truy cập.";
+      this.render();
+      return;
+    }
+    try {
+      const digest = await sha256Hex(cleaned);
+      if (digest === ACCESS_GATE_HASH) {
+        sessionStorage.setItem(ACCESS_GATE_KEY, "1");
+        this.state.accessUnlocked = true;
+        this.state.gatePasswordInput = "";
+        this.state.gateError = null;
+        this.render();
+      } else {
+        this.state.gateError = "Mật khẩu truy cập không chính xác. Vui lòng thử lại.";
+        this.render();
+      }
+    } catch {
+      this.state.gateError = "Không thể xác thực mật khẩu trên trình duyệt này. Hãy mở trang qua HTTPS.";
+      this.render();
+    }
   }
 
   async handleGoogleSignIn() {
@@ -836,6 +869,56 @@ class CafePokerWebApp {
       <div class="playing-card ${sizeClass} ${redClass}">
         <div class="card-top">${esc(parsed.rank.display)}</div>
         <div class="card-mid">${esc(parsed.suit.symbol)}</div>
+      </div>
+    `;
+  }
+
+  renderAccessGateScreen() {
+    const errHtml = this.state.gateError ? `<div class="alert-error">${esc(this.state.gateError)}</div>` : "";
+    return `
+      <div class="container">
+        <div class="hero-box">
+          <div class="hero-overlay">
+            <div style="font-size:2.4rem;margin-bottom:4px;">♠️♦️</div>
+            <h1 class="brand-title">Cafe Poker &amp; Sâm</h1>
+            <p class="brand-sub">Khu vực giải trí nội bộ • iPhone, Android &amp; PC</p>
+          </div>
+        </div>
+
+        <div class="card felt col">
+          <div class="gate-notice-box" role="alert">
+            <div class="gate-notice-title">⚠️ Thông báo quan trọng</div>
+            <p class="gate-notice-text">${esc(WEB_DISCLAIMER_TEXT)}</p>
+          </div>
+
+          <form id="gate-form" class="col" style="gap:12px;">
+            <div class="field">
+              <label for="gate-password-input">🔒 Nhập mật khẩu truy cập trang web</label>
+              <div class="gate-pwd-row">
+                <input
+                  class="input"
+                  id="gate-password-input"
+                  type="${this.state.gateShowPassword ? "text" : "password"}"
+                  value="${esc(this.state.gatePasswordInput)}"
+                  placeholder="Nhập mật khẩu để vào..."
+                  autocomplete="off"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  spellcheck="false"
+                />
+                <button type="button" class="icon-btn" id="btn-gate-toggle-pwd" title="Hiện / Ẩn mật khẩu">
+                  ${this.state.gateShowPassword ? "🙈" : "👁"}
+                </button>
+              </div>
+            </div>
+
+            ${errHtml}
+
+            <button type="submit" class="btn btn-gold btn-full" id="btn-gate-submit">
+              Tôi đã hiểu &amp; Vào ứng dụng
+            </button>
+          </form>
+        </div>
       </div>
     `;
   }
@@ -1860,6 +1943,12 @@ class CafePokerWebApp {
   }
 
   render() {
+    if (!this.state.accessUnlocked) {
+      this.root.innerHTML = this.renderAccessGateScreen();
+      this.bindEvents();
+      return;
+    }
+
     let mainHtml = "";
     if (this.state.screen === "AUTH") mainHtml = this.renderAuthScreen();
     else if (this.state.screen === "HUB") mainHtml = this.renderHubScreen();
@@ -1889,6 +1978,19 @@ class CafePokerWebApp {
       const el = document.getElementById(id);
       if (el) el.addEventListener(evt, fn);
     };
+
+    on("gate-password-input", "input", (e) => {
+      this.state.gatePasswordInput = e.target.value;
+    });
+    on("btn-gate-toggle-pwd", "click", () => {
+      this.state.gateShowPassword = !this.state.gateShowPassword;
+      this.render();
+    });
+    on("gate-form", "submit", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("gate-password-input");
+      this.handleGateSubmit(inp ? inp.value : this.state.gatePasswordInput);
+    });
 
     on("btn-google-signin", "click", () => this.handleGoogleSignIn());
     on("btn-signout", "click", () => this.handleSignOut());
