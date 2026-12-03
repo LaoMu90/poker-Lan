@@ -1,0 +1,123 @@
+{
+  "entities": {
+    "OnlinePokerRoom": {
+      "title": "OnlinePokerRoom",
+      "description": "Host-authoritative online Texas Hold'em room metadata and sanitized public table state.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string", "description": "Authenticated UID of the room host." },
+        "hostName": { "type": "string", "description": "Display name of the host." },
+        "roomName": { "type": "string", "description": "User-defined room title." },
+        "passwordRequired": { "type": "boolean", "description": "Whether a password is required to join." },
+        "passwordHash": { "type": "string", "description": "SHA-256 hex digest of room password, or empty if open." },
+        "locked": { "type": "boolean", "description": "True once the match starts so no new players may join." },
+        "status": { "type": "string", "enum": ["OPEN", "PLAYING", "CLOSED"] },
+        "startingChips": { "type": "integer", "description": "Initial stack per player." },
+        "smallBlind": { "type": "integer", "description": "Small blind amount." },
+        "bigBlind": { "type": "integer", "description": "Big blind amount." },
+        "turnTimeoutSeconds": { "type": "integer", "description": "Betting timer seconds per turn." },
+        "maxPlayers": { "type": "integer", "description": "Maximum seats at the table (up to 8)." },
+        "playerCount": { "type": "integer", "description": "Current number of seated players." },
+        "memberUids": { "type": "array", "description": "Bounded list (<= 8) of seated player UIDs." },
+        "stage": { "type": "string", "enum": ["LOBBY", "PREFLOP", "FLOP", "TURN", "RIVER", "SHOWDOWN", "MATCH_OVER"] },
+        "handNumber": { "type": "integer" },
+        "pot": { "type": "integer" },
+        "currentBet": { "type": "integer" },
+        "minRaiseIncrement": { "type": "integer" },
+        "communityCards": { "type": "array", "description": "Up to 5 community card codes." },
+        "activePlayerId": { "type": "string" },
+        "turnRemainingSeconds": { "type": "integer" },
+        "winnerIds": { "type": "array" },
+        "handWinners": { "type": "array" },
+        "winningSummary": { "type": "string" },
+        "lastEventBanner": { "type": "string" },
+        "pendingChipRequests": { "type": "array" },
+        "players": { "type": "array", "description": "Sanitized public seat snapshots (no private hole cards before showdown)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "hostUid", "hostName", "roomName", "passwordRequired", "passwordHash",
+        "locked", "status", "startingChips", "smallBlind", "bigBlind",
+        "turnTimeoutSeconds", "maxPlayers", "playerCount", "memberUids",
+        "stage", "handNumber", "pot", "currentBet", "minRaiseIncrement",
+        "communityCards", "activePlayerId", "turnRemainingSeconds",
+        "winnerIds", "handWinners", "winningSummary", "lastEventBanner",
+        "pendingChipRequests", "players", "createdAt", "updatedAt"
+      ]
+    },
+    "PrivatePlayerHand": {
+      "title": "PrivatePlayerHand",
+      "description": "Per-player private hole cards readable only by that player and the host.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "playerUid": { "type": "string" },
+        "handNumber": { "type": "integer" },
+        "cards": { "type": "array", "description": "0 to 2 wire card codes." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["roomId", "hostUid", "playerUid", "handNumber", "cards", "updatedAt"]
+    },
+    "RoomCommand": {
+      "title": "RoomCommand",
+      "description": "Client-submitted command (join, betting action, chip request, leave) processed by the host.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "commandType": { "type": "string", "enum": ["JOIN", "ACTION", "CHIP_REQ", "LEAVE"] },
+        "passwordHash": { "type": "string" },
+        "actionName": { "type": "string" },
+        "amount": { "type": "integer" },
+        "note": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED"] },
+        "responseMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "roomId", "hostUid", "senderUid", "senderName", "commandType",
+        "passwordHash", "actionName", "amount", "note", "status",
+        "responseMessage", "createdAt", "updatedAt"
+      ]
+    },
+    "RoomChatMessage": {
+      "title": "RoomChatMessage",
+      "description": "In-table chat and system announcement message scoped to room members.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "systemMessage": { "type": "boolean" },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (<= 8) for rule-enforced list queries." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["roomId", "hostUid", "senderUid", "senderName", "text", "systemMessage", "memberUids", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/online_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/OnlinePokerRoom" },
+      "description": "Online poker rooms discoverable while OPEN and synced to members while PLAYING."
+    },
+    "/online_rooms/{roomId}/private_hands/{playerUid}": {
+      "schema": { "$ref": "#/entities/PrivatePlayerHand" },
+      "description": "Isolated private hole cards per player UID."
+    },
+    "/online_rooms/{roomId}/commands/{commandId}": {
+      "schema": { "$ref": "#/entities/RoomCommand" },
+      "description": "Client command queue consumed by the authoritative host."
+    },
+    "/online_rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomChatMessage" },
+      "description": "Real-time table chat messages scoped to room members."
+    }
+  }
+}

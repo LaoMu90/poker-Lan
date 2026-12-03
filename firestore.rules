@@ -1,0 +1,295 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function roomAllowedKeys() {
+      return [
+        'hostUid', 'hostName', 'roomName', 'passwordRequired', 'passwordHash',
+        'locked', 'status', 'startingChips', 'smallBlind', 'bigBlind',
+        'turnTimeoutSeconds', 'maxPlayers', 'playerCount', 'memberUids',
+        'stage', 'handNumber', 'pot', 'currentBet', 'minRaiseIncrement',
+        'communityCards', 'activePlayerId', 'turnRemainingSeconds',
+        'winnerIds', 'handWinners', 'winningSummary', 'lastEventBanner',
+        'pendingChipRequests', 'players', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function isValidOnlineRoom(data) {
+      return data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 30 &&
+             data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 40 &&
+             data.passwordRequired is bool &&
+             data.passwordHash is string && data.passwordHash.size() <= 64 &&
+             data.locked is bool &&
+             data.status in ['OPEN', 'PLAYING', 'CLOSED'] &&
+             data.startingChips is int && data.startingChips >= 100 && data.startingChips <= 1000000 &&
+             data.smallBlind is int && data.smallBlind >= 1 && data.smallBlind <= 100000 &&
+             data.bigBlind is int && data.bigBlind >= 2 && data.bigBlind <= 200000 &&
+             data.turnTimeoutSeconds is int && data.turnTimeoutSeconds >= 10 && data.turnTimeoutSeconds <= 90 &&
+             data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 8 &&
+             data.playerCount is int && data.playerCount >= 0 && data.playerCount <= 8 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 8 && data.memberUids[0] is string &&
+             data.stage in ['LOBBY', 'PREFLOP', 'FLOP', 'TURN', 'RIVER', 'SHOWDOWN', 'MATCH_OVER'] &&
+             data.handNumber is int && data.handNumber >= 0 &&
+             data.pot is int && data.pot >= 0 &&
+             data.currentBet is int && data.currentBet >= 0 &&
+             data.minRaiseIncrement is int && data.minRaiseIncrement >= 0 &&
+             data.communityCards is list && data.communityCards.size() <= 5 &&
+               (data.communityCards.size() == 0 || data.communityCards[0] is string) &&
+             data.activePlayerId is string && data.activePlayerId.size() <= 128 &&
+             data.turnRemainingSeconds is int && data.turnRemainingSeconds >= 0 && data.turnRemainingSeconds <= 90 &&
+             data.winnerIds is list && data.winnerIds.size() <= 8 &&
+               (data.winnerIds.size() == 0 || data.winnerIds[0] is string) &&
+             data.handWinners is list && data.handWinners.size() <= 8 &&
+               (data.handWinners.size() == 0 || data.handWinners[0] is map) &&
+             data.winningSummary is string && data.winningSummary.size() <= 400 &&
+             data.lastEventBanner is string && data.lastEventBanner.size() <= 400 &&
+             data.pendingChipRequests is list && data.pendingChipRequests.size() <= 16 &&
+               (data.pendingChipRequests.size() == 0 || data.pendingChipRequests[0] is map) &&
+             data.players is list && data.players.size() <= 8 &&
+               (data.players.size() == 0 || data.players[0] is map) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateHand(data, roomId, playerUid) {
+      return data.roomId is string && data.roomId == roomId &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.playerUid is string && data.playerUid == playerUid &&
+             data.handNumber is int && data.handNumber >= 0 &&
+             data.cards is list && data.cards.size() <= 2 &&
+               (data.cards.size() == 0 || data.cards[0] is string) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function commandAllowedKeys() {
+      return [
+        'roomId', 'hostUid', 'senderUid', 'senderName', 'commandType',
+        'passwordHash', 'actionName', 'amount', 'note', 'status',
+        'responseMessage', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function isValidCommand(data, roomId) {
+      return data.roomId is string && data.roomId == roomId &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 30 &&
+             data.commandType in ['JOIN', 'ACTION', 'CHIP_REQ', 'LEAVE'] &&
+             data.passwordHash is string && data.passwordHash.size() <= 64 &&
+             data.actionName is string && data.actionName.size() <= 20 &&
+             data.amount is int && data.amount >= 0 && data.amount <= 1000000 &&
+             data.note is string && data.note.size() <= 100 &&
+             data.status in ['PENDING', 'ACCEPTED', 'REJECTED'] &&
+             data.responseMessage is string && data.responseMessage.size() <= 200 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function messageAllowedKeys() {
+      return [
+        'roomId', 'hostUid', 'senderUid', 'senderName',
+        'text', 'systemMessage', 'memberUids', 'createdAt'
+      ];
+    }
+
+    function isValidChatMessage(data, roomId) {
+      return data.roomId is string && data.roomId == roomId &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 30 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 240 &&
+             data.systemMessage is bool &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 8 && data.memberUids[0] is string &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    match /online_rooms/{roomId} {
+      allow get: if isSignedIn() &&
+                    isValidId(roomId) &&
+                    (existing().status == 'OPEN' || request.auth.uid in existing().memberUids);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.status == 'OPEN' || request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       incoming().keys().hasAll(roomAllowedKeys()) &&
+                       incoming().keys().hasOnly(roomAllowedKeys()) &&
+                       isValidOnlineRoom(incoming()) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       incoming().status == 'OPEN' &&
+                       incoming().locked == false &&
+                       incoming().stage == 'LOBBY';
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidOnlineRoom(incoming()) &&
+                       existing().status != 'CLOSED' &&
+                       request.auth.uid == existing().hostUid &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'locked', 'status', 'playerCount', 'memberUids',
+                         'stage', 'handNumber', 'pot', 'currentBet', 'minRaiseIncrement',
+                         'communityCards', 'activePlayerId', 'turnRemainingSeconds',
+                         'winnerIds', 'handWinners', 'winningSummary', 'lastEventBanner',
+                         'pendingChipRequests', 'players', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       existing().hostUid == request.auth.uid;
+
+      // Private per-player hole cards (strictly isolated to playerUid and hostUid)
+      match /private_hands/{playerUid} {
+        allow get: if isSignedIn() &&
+                      isValidId(roomId) &&
+                      isValidId(playerUid) &&
+                      (request.auth.uid == playerUid || request.auth.uid == existing().hostUid);
+
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(playerUid) &&
+                         incoming().keys().hasAll(['roomId', 'hostUid', 'playerUid', 'handNumber', 'cards', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['roomId', 'hostUid', 'playerUid', 'handNumber', 'cards', 'updatedAt']) &&
+                         isValidPrivateHand(incoming(), roomId, playerUid) &&
+                         incoming().hostUid == request.auth.uid &&
+                         exists(/databases/$(database)/documents/online_rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomId)).data.hostUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(playerUid) &&
+                         isValidPrivateHand(incoming(), roomId, playerUid) &&
+                         request.auth.uid == existing().hostUid &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().playerUid == existing().playerUid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['handNumber', 'cards', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(playerUid) &&
+                         existing().hostUid == request.auth.uid;
+      }
+
+      // Client -> Host command queue (enforces room lock at DB layer)
+      match /commands/{commandId} {
+        allow get: if isSignedIn() &&
+                      isValidId(roomId) &&
+                      isValidId(commandId) &&
+                      (request.auth.uid == existing().senderUid || request.auth.uid == existing().hostUid);
+
+        allow list: if isSignedIn() &&
+                       (resource.data.hostUid == request.auth.uid || resource.data.senderUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(commandId) &&
+                         incoming().keys().hasAll(commandAllowedKeys()) &&
+                         incoming().keys().hasOnly(commandAllowedKeys()) &&
+                         isValidCommand(incoming(), roomId) &&
+                         incoming().senderUid == request.auth.uid &&
+                         incoming().status == 'PENDING' &&
+                         incoming().responseMessage == '' &&
+                         exists(/databases/$(database)/documents/online_rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomId)).data.hostUid == incoming().hostUid &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomId)).data.status != 'CLOSED' &&
+                         (
+                           (incoming().commandType == 'JOIN' &&
+                             get(/databases/$(database)/documents/online_rooms/$(roomId)).data.status == 'OPEN' &&
+                             get(/databases/$(database)/documents/online_rooms/$(roomId)).data.locked == false) ||
+                           (incoming().commandType in ['ACTION', 'CHIP_REQ', 'LEAVE'] &&
+                             request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomId)).data.memberUids)
+                         );
+
+        allow update: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(commandId) &&
+                         isValidCommand(incoming(), roomId) &&
+                         existing().status == 'PENDING' &&
+                         request.auth.uid == existing().hostUid &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'responseMessage', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(commandId) &&
+                         (request.auth.uid == existing().hostUid || request.auth.uid == existing().senderUid);
+      }
+
+      // Real-time in-table chat messages (denormalized memberUids for rule-enforced list queries)
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+                      isValidId(roomId) &&
+                      isValidId(messageId) &&
+                      request.auth.uid in existing().memberUids;
+
+        allow list: if isSignedIn() &&
+                       request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll(messageAllowedKeys()) &&
+                         incoming().keys().hasOnly(messageAllowedKeys()) &&
+                         isValidChatMessage(incoming(), roomId) &&
+                         exists(/databases/$(database)/documents/online_rooms/$(roomId)) &&
+                         get(/databases/$(database)/documents/online_rooms/$(roomId)).data.hostUid == incoming().hostUid &&
+                         request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomId)).data.memberUids &&
+                         request.auth.uid in incoming().memberUids &&
+                         (
+                           (!incoming().systemMessage && incoming().senderUid == request.auth.uid) ||
+                           (incoming().systemMessage &&
+                             request.auth.uid == get(/databases/$(database)/documents/online_rooms/$(roomId)).data.hostUid &&
+                             incoming().senderUid == 'system')
+                         );
+
+        allow update: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(messageId) &&
+                         isValidChatMessage(incoming(), roomId) &&
+                         request.auth.uid == existing().hostUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid == existing().hostUid;
+      }
+    }
+  }
+}

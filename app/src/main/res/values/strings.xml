@@ -1,8 +1,12 @@
 <resources>
     <string name="app_name">Cafe Poker</string>
-    <string name="hero_subtitle">Texas Hold\'em qua mạng Wi-Fi nội bộ</string>
-    <string name="btn_create_room">Tạo phòng mới</string>
-    <string name="btn_join_room">Tìm &amp; Vào phòng</string>
+    <string name="hero_subtitle">Texas Hold\'em qua Wi-Fi nội bộ &amp; Online từ xa</string>
+    <string name="btn_online_mode">Chơi Online từ xa</string>
+    <string name="title_online_mode">Cafe Poker Online</string>
+    <string name="btn_sign_in_google">Đăng nhập bằng Google</string>
+    <string name="btn_sign_out">Đăng xuất</string>
+    <string name="btn_create_room">Tạo phòng LAN</string>
+    <string name="btn_join_room">Tìm phòng LAN</string>
     <string name="btn_manual_connect">Kết nối bằng IP</string>
     <string name="label_player_name">Tên của bạn</string>
     <string name="hint_player_name">Nhập tên hiển thị...</string>
@@ -39,7 +43,7 @@
     <string name="cd_chat">Mở trò chuyện</string>
     <string name="cd_room_info">Thông tin phòng</string>
     <string name="cd_refresh">Quét lại mạng LAN</string>
-    <string name="cd_copy_ip">Sao chép địa chỉ IP</string>
+    <string name="cd_copy_ip">Sao chép địa chỉ phòng</string>
     <string name="cd_toggle_password">Ẩn hoặc hiện mật khẩu</string>
     <string name="cd_close">Đóng</string>
 </resources>

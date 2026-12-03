@@ -1,0 +1,547 @@
+package com.example.poker.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Toll
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.poker.online.OnlineRoomListing
+import com.example.ui.theme.BrassGold
+import com.example.ui.theme.CrimsonBet
+import com.example.ui.theme.MintTeal
+import com.example.ui.theme.MintTealContainer
+import com.example.ui.theme.MonoChipFamily
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ObsidianSurfaceVariant
+import com.example.ui.theme.OnBrassGold
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OnlineLobbyHubScreen(
+    userDisplayName: String,
+    userEmail: String?,
+    initialPlayerName: String,
+    openRooms: List<OnlineRoomListing>,
+    isLoadingRooms: Boolean,
+    isBusy: Boolean,
+    errorMessage: String?,
+    onBack: () -> Unit,
+    onSignOut: () -> Unit,
+    onCreateRoomClick: () -> Unit,
+    onClearError: () -> Unit,
+    onJoinRoom: (roomCode: String, playerName: String, password: String) -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    var showJoinByCodeDialog by remember { mutableStateOf(false) }
+    var selectedRoom by remember { mutableStateOf<OnlineRoomListing?>(null) }
+    var playerName by rememberSaveable(initialPlayerName) {
+        mutableStateOf(initialPlayerName.ifBlank { userDisplayName.ifBlank { "Người chơi" } })
+    }
+
+    Scaffold(
+        containerColor = ObsidianBg,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.title_online_mode),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = BrassGold
+                        )
+                        Text(
+                            text = userEmail ?: userDisplayName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MintTeal
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("online_hub_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back)
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.testTag("online_sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = stringResource(R.string.btn_sign_out),
+                            tint = CrimsonBet
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ObsidianBg)
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 580.dp)
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (errorMessage != null) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                text = errorMessage,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Quick actions: Create Online Room / Join by Room Code
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onClearError()
+                                onCreateRoomClick()
+                            },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrassGold,
+                                contentColor = OnBrassGold
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .testTag("online_create_room_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Tạo phòng",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onClearError()
+                                showJoinByCodeDialog = true
+                            },
+                            enabled = !isBusy,
+                            border = BorderStroke(1.2.dp, MintTeal.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .testTag("online_join_by_code_button")
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = null, tint = MintTeal)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Nhập mã phòng",
+                                color = MintTeal,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
+                }
+
+                // Section header
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Phòng Online đang mở (${openRooms.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (isLoadingRooms || isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = BrassGold,
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
+                }
+
+                if (!isLoadingRooms && openRooms.isEmpty()) {
+                    item {
+                        Surface(
+                            color = ObsidianSurface,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Public,
+                                    contentDescription = null,
+                                    tint = BrassGold.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Text(
+                                    text = "Chưa có phòng Online nào đang mở",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Hãy nhấn \"Tạo phòng\" để mở bàn mới và gửi mã 6 ký tự cho bạn bè cùng tham gia từ xa.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(openRooms, key = { it.roomId }) { room ->
+                        OnlineRoomCard(
+                            room = room,
+                            onClick = {
+                                onClearError()
+                                selectedRoom = room
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (selectedRoom != null) {
+        val room = selectedRoom!!
+        OnlineJoinRoomDialog(
+            title = "Vào phòng: ${room.roomName}",
+            initialRoomCode = room.roomId,
+            lockRoomCode = true,
+            requirePasswordField = room.passwordRequired,
+            initialPlayerName = playerName,
+            isBusy = isBusy,
+            onDismiss = { selectedRoom = null },
+            onConfirm = { code, name, pwd ->
+                playerName = name
+                selectedRoom = null
+                onJoinRoom(code, name, pwd)
+            }
+        )
+    }
+
+    if (showJoinByCodeDialog) {
+        OnlineJoinRoomDialog(
+            title = "Vào phòng bằng mã",
+            initialRoomCode = "",
+            lockRoomCode = false,
+            requirePasswordField = true,
+            initialPlayerName = playerName,
+            isBusy = isBusy,
+            onDismiss = { showJoinByCodeDialog = false },
+            onConfirm = { code, name, pwd ->
+                playerName = name
+                showJoinByCodeDialog = false
+                onJoinRoom(code, name, pwd)
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnlineRoomCard(
+    room: OnlineRoomListing,
+    onClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+        border = BorderStroke(1.dp, BrassGold.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("online_room_card_${room.roomId}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = room.roomName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = BrassGold
+                    )
+                    Text(
+                        text = "Chủ phòng: ${room.hostName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    color = MintTealContainer,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = "#${room.roomId}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = MonoChipFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = MintTeal
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OnlineInfoTag(
+                    icon = Icons.Filled.Person,
+                    text = "${room.playerCount}/${room.maxPlayers}"
+                )
+                OnlineInfoTag(
+                    icon = Icons.Filled.Toll,
+                    text = "%,d".format(room.startingChips)
+                )
+                OnlineInfoTag(
+                    icon = Icons.Filled.Timer,
+                    text = "${room.turnTimeoutSeconds}s"
+                )
+                OnlineInfoTag(
+                    icon = if (room.passwordRequired) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                    text = if (room.passwordRequired) "Mật khẩu" else "Mở"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineInfoTag(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String
+) {
+    Surface(
+        color = ObsidianSurfaceVariant,
+        shape = RoundedCornerShape(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = BrassGold,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoChipFamily,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnlineJoinRoomDialog(
+    title: String,
+    initialRoomCode: String,
+    lockRoomCode: Boolean,
+    requirePasswordField: Boolean,
+    initialPlayerName: String,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (roomCode: String, playerName: String, password: String) -> Unit
+) {
+    var roomCode by remember { mutableStateOf(initialRoomCode) }
+    var name by remember { mutableStateOf(initialPlayerName) }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ObsidianSurface,
+        title = { Text(title, color = BrassGold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!lockRoomCode) {
+                    OutlinedTextField(
+                        value = roomCode,
+                        onValueChange = { input ->
+                            roomCode = input.uppercase().filter { it.isLetterOrDigit() }.take(8)
+                        },
+                        label = { Text("Mã phòng (6 ký tự)") },
+                        placeholder = { Text("VD: CAFE88") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("online_join_code_input")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 20) name = it },
+                    label = { Text(stringResource(R.string.label_player_name)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("online_join_name_input")
+                )
+
+                if (requirePasswordField) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { if (it.length <= 24) password = it },
+                        label = {
+                            Text(
+                                if (lockRoomCode) "Mật khẩu phòng" else "Mật khẩu (để trống nếu mở)"
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = stringResource(R.string.cd_toggle_password)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("online_join_password_input")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(roomCode, name, password) },
+                enabled = !isBusy && roomCode.trim().length >= 4 && name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BrassGold,
+                    contentColor = OnBrassGold
+                ),
+                modifier = Modifier.testTag("online_confirm_join_button")
+            ) {
+                Text("Vào bàn")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Hủy")
+            }
+        }
+    )
+}

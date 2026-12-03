@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Timer
@@ -63,6 +64,7 @@ import com.example.ui.theme.ObsidianSurfaceVariant
 @Composable
 fun HomeScreen(
     localIp: String,
+    onOnlineModeClick: () -> Unit,
     onCreateRoomClick: () -> Unit,
     onJoinRoomClick: () -> Unit
 ) {
@@ -170,12 +172,25 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 ActionRoleCard(
-                    title = stringResource(R.string.btn_create_room),
-                    subtitle = "Làm máy chủ (Server) • Cài tên phòng, mật khẩu, chip khởi đầu & thời gian cược",
-                    badgeText = "SERVER",
+                    title = stringResource(R.string.btn_online_mode),
+                    subtitle = "Chơi từ xa qua Internet / 4G / khác Wi-Fi • Tạo mã phòng 6 ký tự hoặc vào bàn Online",
+                    badgeText = "ONLINE",
                     accentColor = BrassGold,
                     containerBrush = Brush.linearGradient(
-                        listOf(Color(0xFF28200D), ObsidianSurface)
+                        listOf(Color(0xFF2B220B), EmeraldFeltMid.copy(alpha = 0.55f), ObsidianSurface)
+                    ),
+                    icon = Icons.Filled.Public,
+                    testTag = "home_online_mode_button",
+                    onClick = onOnlineModeClick
+                )
+
+                ActionRoleCard(
+                    title = stringResource(R.string.btn_create_room),
+                    subtitle = "Làm máy chủ Wi-Fi nội bộ • Cài tên phòng, mật khẩu, chip khởi đầu & thời gian cược",
+                    badgeText = "LAN HOST",
+                    accentColor = MintTeal,
+                    containerBrush = Brush.linearGradient(
+                        listOf(EmeraldFeltMid.copy(alpha = 0.65f), ObsidianSurface)
                     ),
                     icon = Icons.Filled.Router,
                     testTag = "home_create_room_button",
@@ -184,11 +199,11 @@ fun HomeScreen(
 
                 ActionRoleCard(
                     title = stringResource(R.string.btn_join_room),
-                    subtitle = "Tham gia (Client) • Quét tự động bàn trên Wi-Fi hoặc nhập địa chỉ IP máy chủ",
-                    badgeText = "CLIENT",
-                    accentColor = MintTeal,
+                    subtitle = "Tham gia cùng Wi-Fi • Quét tự động bàn trên mạng LAN hoặc nhập địa chỉ IP máy chủ",
+                    badgeText = "LAN CLIENT",
+                    accentColor = Color(0xFF7FD1B9),
                     containerBrush = Brush.linearGradient(
-                        listOf(EmeraldFeltMid.copy(alpha = 0.65f), ObsidianSurface)
+                        listOf(Color(0xFF132622), ObsidianSurface)
                     ),
                     icon = Icons.Filled.Radar,
                     testTag = "home_join_room_button",

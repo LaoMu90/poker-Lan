@@ -88,6 +88,14 @@ class PokerGameEngine(
 
     fun isPlayerHost(playerId: String): Boolean = players.firstOrNull { it.id == playerId }?.isHost == true
 
+    fun getMemberIds(): List<String> = players.map { it.id }
+
+    fun getPlayerHoleCardCodes(playerId: String): List<String> =
+        players.firstOrNull { it.id == playerId }?.holeCards?.map { it.wireCode } ?: emptyList()
+
+    fun buildPublicSnapshot(hostIp: String, hostPort: Int): TableSnapshot =
+        buildSnapshotForPlayer(viewerId = "", hostIp = hostIp, hostPort = hostPort)
+
     fun canJoin(): Boolean = !isLocked && stage == GameStage.LOBBY && players.size < config.maxPlayers
 
     fun addPlayer(id: String, rawName: String, isHost: Boolean): EngineActionResult {

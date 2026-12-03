@@ -160,9 +160,12 @@ fun LobbyScreen(
                 ) {
                     if (isHost) {
                         val canStart = snapshot.players.size >= 2
+                        val isOnline = snapshot.hostIp == "ONLINE"
                         Text(
                             text = if (canStart) {
                                 "Khi bắt đầu, phòng sẽ tự động KHÓA và không nhận thêm người chơi."
+                            } else if (isOnline) {
+                                "Gửi mã phòng ${snapshot.roomId} cho bạn bè (cần ít nhất 2 người để bắt đầu)."
                             } else {
                                 "Cần ít nhất 2 người chơi trong mạng LAN để bắt đầu ván đấu."
                             },
@@ -260,14 +263,16 @@ fun LobbyScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val isOnline = snapshot.hostIp == "ONLINE"
+                                val shareValue = if (isOnline) snapshot.roomId else "${snapshot.hostIp}:${snapshot.hostPort}"
                                 Column {
                                     Text(
-                                        text = "ĐỊA CHỈ PHÒNG SERVER",
+                                        text = if (isOnline) "MÃ PHÒNG ONLINE (GỬI BẠN BÈ)" else "ĐỊA CHỈ PHÒNG SERVER",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${snapshot.hostIp}:${snapshot.hostPort}",
+                                        text = shareValue,
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontFamily = MonoChipFamily,
                                             color = MintTeal,
@@ -277,7 +282,7 @@ fun LobbyScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        clipboard.setText(AnnotatedString("${snapshot.hostIp}:${snapshot.hostPort}"))
+                                        clipboard.setText(AnnotatedString(shareValue))
                                         onCopiedIp()
                                     },
                                     modifier = Modifier.testTag("lobby_copy_ip_button")

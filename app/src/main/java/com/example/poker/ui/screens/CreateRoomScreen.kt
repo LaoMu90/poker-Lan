@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Toll
@@ -87,7 +88,8 @@ fun CreateRoomScreen(
         password: String,
         startingChips: Int,
         turnTimeoutSeconds: Int
-    ) -> Unit
+    ) -> Unit,
+    isOnlineMode: Boolean = false
 ) {
     BackHandler(onBack = onBack)
 
@@ -100,7 +102,7 @@ fun CreateRoomScreen(
     var chipsText by rememberSaveable { mutableStateOf("2000") }
     var turnTimerSec by rememberSaveable { mutableIntStateOf(30) }
 
-    val parsedChips = chipsText.toIntOrNull()?.coerceAtLeast(100) ?: 2000
+    val parsedChips = chipsText.toIntOrNull()?.coerceIn(100, 1_000_000) ?: 2000
     val sb = (parsedChips / 100).coerceAtLeast(5)
     val bb = sb * 2
 
@@ -113,7 +115,7 @@ fun CreateRoomScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = stringResource(R.string.title_create_room),
+                        text = if (isOnlineMode) "Tạo phòng Online" else stringResource(R.string.title_create_room),
                         style = MaterialTheme.typography.titleLarge
                     )
                 },
@@ -178,13 +180,13 @@ fun CreateRoomScreen(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Filled.Router,
+                                imageVector = if (isOnlineMode) Icons.Filled.Public else Icons.Filled.Router,
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Mở phòng làm Server",
+                                text = if (isOnlineMode) "Mở phòng Online" else "Mở phòng làm Server",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -234,19 +236,19 @@ fun CreateRoomScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Router,
+                            imageVector = if (isOnlineMode) Icons.Filled.Public else Icons.Filled.Router,
                             contentDescription = null,
                             tint = MintTeal
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Địa chỉ máy chủ LAN của bạn",
+                                text = if (isOnlineMode) "Chế độ Online (Internet / 4G)" else "Địa chỉ máy chủ LAN của bạn",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = localIp,
+                                text = if (isOnlineMode) "Tự động tạo mã phòng 6 ký tự" else localIp,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = MonoChipFamily,
                                     color = MintTeal
@@ -310,6 +312,8 @@ fun CreateRoomScreen(
                         Text(
                             text = if (password.isNotBlank()) {
                                 "Người chơi cần nhập đúng mật khẩu mới vào được bàn."
+                            } else if (isOnlineMode) {
+                                "Không đặt mật khẩu — ai có mã phòng hoặc thấy trong danh sách đều có thể vào trước khi bắt đầu."
                             } else {
                                 "Không đặt mật khẩu — mọi máy trong cùng mạng LAN đều có thể vào trước khi bắt đầu."
                             }
