@@ -10,7 +10,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -35,12 +34,17 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
+private fun resolveDefaultWebClientId(context: Context): String {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    return if (resId != 0) context.getString(resId) else ""
+}
+
 suspend fun attemptAutoSignIn(
     activity: Activity,
     onSuccess: (FirebaseUser) -> Unit,
     onFallbackToManual: () -> Unit
 ) {
-    val webClientId = activity.getString(R.string.default_web_client_id)
+    val webClientId = resolveDefaultWebClientId(activity)
     if (webClientId.isBlank()) {
         onFallbackToManual()
         return
@@ -94,9 +98,9 @@ suspend fun onGoogleSignInClicked(
     onCancelled: () -> Unit,
     onError: (String) -> Unit
 ) {
-    val webClientId = activity.getString(R.string.default_web_client_id)
+    val webClientId = resolveDefaultWebClientId(activity)
     if (webClientId.isBlank()) {
-        onError("Thiếu cấu hình Google Sign-In (default_web_client_id).")
+        onError("Thiếu cấu hình Google Sign-In (google-services.json).")
         return
     }
     val credentialManager = CredentialManager.create(activity)
