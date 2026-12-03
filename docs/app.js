@@ -87,6 +87,9 @@ class CafePokerWebApp {
     this.lastTurnNotifiedKey = null;
     this.lastSamPlaySig = "";
     this.audioCtx = null;
+    this.lastRenderedTableKey = null;
+    this.lastSamFanWidth = 0;
+    this.lastSamCenterWidth = 0;
 
     this.init();
   }
@@ -190,28 +193,99 @@ class CafePokerWebApp {
     }
   }
 
+  computeSamOverlap(count, availWidth, cardWidth, minStep, idealInset) {
+    if (count <= 1) return 0;
+    const avail = Math.max(210, availWidth - 8);
+    const maxStep = (avail - cardWidth) / (count - 1);
+    const step = Math.max(minStep, Math.min(cardWidth - idealInset, maxStep));
+    return Math.floor(step - cardWidth);
+  }
+
   fitSamCardFans() {
-    const fitRow = (containerSelector, itemSelector, minStep, idealInset) => {
+    const fitRow = (containerSelector, itemSelector, minStep, idealInset, cacheField) => {
       const container = document.querySelector(containerSelector);
       if (!container) return;
+      if (container.clientWidth > 0) {
+        this[cacheField] = container.clientWidth;
+      }
       const items = [...container.querySelectorAll(itemSelector)];
       if (items.length === 0) return;
       if (items.length === 1) {
         items[0].style.marginLeft = "0px";
         return;
       }
-      const avail = Math.max(210, container.clientWidth - 8);
       const cardW = items[0].getBoundingClientRect().width || 46;
-      const maxStep = (avail - cardW) / (items.length - 1);
-      const step = Math.max(minStep, Math.min(cardW - idealInset, maxStep));
-      const overlap = Math.floor(step - cardW);
+      const overlap = this.computeSamOverlap(items.length, container.clientWidth, cardW, minStep, idealInset);
       items.forEach((el, idx) => {
         el.style.marginLeft = idx === 0 ? "0px" : `${overlap}px`;
       });
     };
 
-    fitRow(".sam-hand-fan", ".sam-card-btn", 20, 8);
-    fitRow("#sam-center-cards", ".sam-played-card", 22, 10);
+    fitRow(".sam-hand-fan", ".sam-card-btn", 20, 8, "lastSamFanWidth");
+    fitRow("#sam-center-cards", ".sam-played-card", 22, 10, "lastSamCenterWidth");
+  }
+
+  buildTableStructureKey() {
+    const s = this.state;
+    const snap = s.snapshot;
+    if (s.screen !== "TABLE" || !snap) return null;
+    return JSON.stringify({
+      g: snap.gameType,
+      st: snap.stage,
+      h: snap.handNumber,
+      p: snap.pot,
+      cb: snap.currentBet,
+      ap: snap.activePlayerId,
+      cc: snap.communityCards,
+      slp: snap.samLastPlayPlayerId,
+      sll: snap.samLastPlayLabel,
+      sbs: snap.samBaoSamPlayerId,
+      scb: snap.samCanBaoSam,
+      eb: snap.lastEventBanner,
+      ws: snap.winningSummary,
+      wi: snap.winnerIds,
+      pr: snap.pendingChipRequests,
+      pl: snap.players.map((p) => [
+        p.id,
+        p.chips,
+        p.currentBet,
+        p.folded,
+        p.hasPassed,
+        p.eliminated,
+        p.cardCount,
+        p.visibleCards,
+        p.lastActionLabel,
+        p.winningHandLabel,
+        p.wonAmount,
+        p.dealer,
+        p.smallBlind,
+        p.bigBlind
+      ]),
+      sel: [...s.samSelectedCards].sort(),
+      mod: s.modal,
+      chat: s.isChatOpen,
+      chatLen: s.isChatOpen ? s.chatMessages.length : 0,
+      unread: s.unreadChatCount,
+      ct: s.chatToast?.id || null,
+      tm: s.toastMessage,
+      rs: s.raiseSliderValue
+    });
+  }
+
+  patchTableTimersOnly(snap) {
+    const sec = snap.turnRemainingSeconds;
+    const pct = Math.max(0, Math.min(100, (sec / Math.max(1, snap.turnTimeoutSeconds)) * 100));
+    const urgent = sec <= 5;
+    document.querySelectorAll("[data-timer-text]").forEach((el) => {
+      el.textContent = `${sec}s`;
+    });
+    document.querySelectorAll("[data-timer-header]").forEach((el) => {
+      el.style.color = urgent ? "var(--crimson)" : "var(--gold)";
+    });
+    document.querySelectorAll("[data-timer-fill]").forEach((el) => {
+      el.style.width = `${pct}%`;
+      el.classList.toggle("urgent", urgent);
+    });
   }
 
   runPostRenderEffects() {
@@ -1592,7 +1666,7 @@ class CafePokerWebApp {
             }
             ${
               isActive
-                ? `<div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPct}%"></div></div>`
+                ? `<div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" data-timer-fill style="width:${timerPct}%"></div></div>`
                 : ""
             }
           </div>
@@ -1638,11 +1712,11 @@ class CafePokerWebApp {
           ${
             isMyTurn
               ? `
-              <div class="row-between" style="font-size:0.8rem;color:${snap.turnRemainingSeconds <= 5 ? "var(--crimson)" : "var(--gold)"};font-weight:700;">
+              <div class="row-between" data-timer-header style="font-size:0.8rem;color:${snap.turnRemainingSeconds <= 5 ? "var(--crimson)" : "var(--gold)"};font-weight:700;">
                 <span>⚡ ĐẾN LƯỢT BẠN HÀNH ĐỘNG</span>
-                <span class="mono">${snap.turnRemainingSeconds}s</span>
+                <span class="mono" data-timer-text>${snap.turnRemainingSeconds}s</span>
               </div>
-              <div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPct}%"></div></div>
+              <div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" data-timer-fill style="width:${timerPct}%"></div></div>
 
               ${
                 canRaise
@@ -1681,7 +1755,7 @@ class CafePokerWebApp {
               : `<div style="font-size:0.82rem;color:var(--muted);text-align:center;">
                    ${
                      isBetting
-                       ? `Đang chờ <strong>${esc(snap.players.find((p) => p.id === snap.activePlayerId)?.name || "...")}</strong> hành động (${snap.turnRemainingSeconds}s)`
+                       ? `Đang chờ <strong>${esc(snap.players.find((p) => p.id === snap.activePlayerId)?.name || "...")}</strong> hành động (<span data-timer-text>${snap.turnRemainingSeconds}s</span>)`
                        : self.winningHandLabel
                        ? `Bài của bạn: <strong>${esc(self.winningHandLabel)}</strong>`
                        : "Đang chờ ván tiếp theo"
@@ -1773,9 +1847,17 @@ class CafePokerWebApp {
       `
         : "";
 
+    const estCardW = Math.max(42, Math.min(54, window.innerWidth * 0.118));
+    const centerAvail = this.lastSamCenterWidth || Math.min(window.innerWidth - 52, 600);
+    const centerOverlap = this.computeSamOverlap(snap.communityCards.length, centerAvail, estCardW, 22, 10);
     const centerCardsHtml =
       snap.communityCards.length > 0
-        ? snap.communityCards.map((c) => `<div class="sam-played-card">${this.renderCardHtml(c, "", true)}</div>`).join("")
+        ? snap.communityCards
+            .map(
+              (c, idx) =>
+                `<div class="sam-played-card" style="margin-left:${idx === 0 ? 0 : centerOverlap}px">${this.renderCardHtml(c, "", true)}</div>`
+            )
+            .join("")
         : `<div style="color:var(--muted);font-size:0.86rem;">Vòng đánh mới — chọn bộ bài để ra quân</div>`;
 
     const winnerSpotlightHtml = isShowdown
@@ -1859,7 +1941,7 @@ class CafePokerWebApp {
             ${p.lastActionLabel ? `<div style="font-size:0.74rem;color:var(--muted);">${esc(p.lastActionLabel)}</div>` : ""}
             ${
               isActive
-                ? `<div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPct}%"></div></div>`
+                ? `<div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" data-timer-fill style="width:${timerPct}%"></div></div>`
                 : ""
             }
           </div>
@@ -1867,27 +1949,29 @@ class CafePokerWebApp {
       })
       .join("");
 
-    const comboHintText = isLastCardTwo
-      ? "⚠ Không được đánh lá 2 cuối cùng (Thối 2)!"
+    const comboHintHtml = isLastCardTwo
+      ? esc("⚠ Không được đánh lá 2 cuối cùng (Thối 2)!")
       : selectedCombo
       ? canPlaySelected
-        ? `✓ Hợp lệ: ${selectedCombo.label}`
-        : `✕ ${selectedCombo.label} không chặn được ${tableCombo?.label || "bài trên bàn"}`
+        ? esc(`✓ Hợp lệ: ${selectedCombo.label}`)
+        : esc(`✕ ${selectedCombo.label} không chặn được ${tableCombo?.label || "bài trên bàn"}`)
       : selectedArr.length > 0
-      ? "✕ Bộ bài đã chọn không hợp lệ"
+      ? esc("✕ Bộ bài đã chọn không hợp lệ")
       : isMyTurn
       ? isNewTrick
-        ? "Chạm vào lá bài để chọn bộ ra quân mở vòng mới"
-        : `Chọn bộ chặn ${snap.samLastPlayLabel || "bài trên bàn"} hoặc Bỏ lượt`
-      : `Đang chờ ${snap.players.find((p) => p.id === snap.activePlayerId)?.name || "..."} (${snap.turnRemainingSeconds}s)`;
+        ? esc("Chạm vào lá bài để chọn bộ ra quân mở vòng mới")
+        : esc(`Chọn bộ chặn ${snap.samLastPlayLabel || "bài trên bàn"} hoặc Bỏ lượt`)
+      : `Đang chờ ${esc(snap.players.find((p) => p.id === snap.activePlayerId)?.name || "...")} (<span data-timer-text>${snap.turnRemainingSeconds}s</span>)`;
 
     const timerPctSelf = Math.max(0, Math.min(100, (snap.turnRemainingSeconds / Math.max(1, snap.turnTimeoutSeconds)) * 100));
+    const fanAvail = this.lastSamFanWidth || Math.min(window.innerWidth - 44, 620);
+    const handOverlap = this.computeSamOverlap(myCards.length, fanAvail, estCardW, 20, 8);
     const handFanHtml =
       myCards.length > 0
         ? myCards
-            .map((code) => {
+            .map((code, idx) => {
               const lifted = this.state.samSelectedCards.has(code);
-              return `<button type="button" class="sam-card-btn ${lifted ? "lifted" : ""}" data-sam-card="${esc(code)}">${this.renderCardHtml(code, "", true)}</button>`;
+              return `<button type="button" class="sam-card-btn ${lifted ? "lifted" : ""}" style="margin-left:${idx === 0 ? 0 : handOverlap}px" data-sam-card="${esc(code)}">${this.renderCardHtml(code, "", true)}</button>`;
             })
             .join("")
         : `<div style="color:var(--muted);font-size:0.85rem;padding:14px 0;">${
@@ -1952,11 +2036,11 @@ class CafePokerWebApp {
               ${
                 isMyTurn
                   ? `
-                <div class="row-between" style="font-size:0.8rem;color:${snap.turnRemainingSeconds <= 5 ? "var(--crimson)" : "var(--gold)"};font-weight:700;">
+                <div class="row-between" data-timer-header style="font-size:0.8rem;color:${snap.turnRemainingSeconds <= 5 ? "var(--crimson)" : "var(--gold)"};font-weight:700;">
                   <span>⚡ ĐẾN LƯỢT BẠN ĐÁNH</span>
-                  <span class="mono">${snap.turnRemainingSeconds}s</span>
+                  <span class="mono" data-timer-text>${snap.turnRemainingSeconds}s</span>
                 </div>
-                <div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPctSelf}%"></div></div>
+                <div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" data-timer-fill style="width:${timerPctSelf}%"></div></div>
               `
                   : ""
               }
@@ -1966,7 +2050,7 @@ class CafePokerWebApp {
               <div style="font-size:0.8rem;text-align:center;color:${
                 canPlaySelected ? "var(--mint)" : isLastCardTwo || (selectedArr.length > 0 && !selectedCombo) ? "var(--crimson)" : "var(--muted)"
               };font-weight:600;">
-                ${esc(comboHintText)}
+                ${comboHintHtml}
               </div>
 
               ${
@@ -2118,10 +2202,18 @@ class CafePokerWebApp {
 
   render() {
     if (!this.state.accessUnlocked) {
+      this.lastRenderedTableKey = null;
       this.root.innerHTML = this.renderAccessGateScreen();
       this.bindEvents();
       return;
     }
+
+    const tableKey = this.buildTableStructureKey();
+    if (tableKey && tableKey === this.lastRenderedTableKey) {
+      this.patchTableTimersOnly(this.state.snapshot);
+      return;
+    }
+    this.lastRenderedTableKey = tableKey;
 
     let mainHtml = "";
     if (this.state.screen === "AUTH") mainHtml = this.renderAuthScreen();

@@ -851,7 +851,7 @@ input {
   padding: 0;
   margin-left: -18px;
   cursor: pointer;
-  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), margin-left 0.15s ease;
+  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
   flex-shrink: 0;
   touch-action: manipulation;
 }
