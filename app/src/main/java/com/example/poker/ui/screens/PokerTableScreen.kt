@@ -105,6 +105,9 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceVariant
 import com.example.ui.theme.OnBrassGold
 import com.example.ui.theme.OnMintTeal
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import com.example.poker.ui.util.triggerTurnVibration
 import com.example.ui.theme.TableRailBrass
 import com.example.ui.theme.TableRailWood
 import kotlin.math.roundToInt
@@ -136,6 +139,16 @@ fun PokerTableScreen(
     }
 
     BackHandler { showLeaveDialog = true }
+
+    val context = LocalContext.current
+    val turnNotifyKey = remember(snapshot.isMyTurn, snapshot.handNumber, snapshot.stage, snapshot.activePlayerId) {
+        if (snapshot.isMyTurn) "${snapshot.handNumber}_${snapshot.stage}_${snapshot.activePlayerId}" else null
+    }
+    LaunchedEffect(turnNotifyKey) {
+        if (turnNotifyKey != null) {
+            triggerTurnVibration(context)
+        }
+    }
 
     val self = snapshot.selfPlayer
     val myPendingRequest = snapshot.pendingChipRequests.firstOrNull { it.playerId == snapshot.selfPlayerId }

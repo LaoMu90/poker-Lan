@@ -2,6 +2,7 @@ package com.example.poker.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -14,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -58,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,8 +68,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,7 +82,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.poker.ui.util.triggerTurnVibration
 import com.example.poker.engine.SamLocEvaluator
 import com.example.poker.model.Card
 import com.example.poker.model.ChatMessage
@@ -126,6 +136,60 @@ fun SamLocTableScreen(
     var selectedCodes by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     BackHandler { showLeaveDialog = true }
+
+    val context = LocalContext.current
+    val turnNotifyKey = remember(
+        snapshot.isMyTurn,
+        snapshot.handNumber,
+        snapshot.stage,
+        snapshot.activePlayerId,
+        snapshot.samLastPlayPlayerId,
+        snapshot.communityCards.size
+    ) {
+        if (snapshot.isMyTurn && snapshot.gameStage == GameStage.SAM_PLAYING) {
+            "${snapshot.handNumber}_${snapshot.activePlayerId}_${snapshot.samLastPlayPlayerId}_${snapshot.communityCards.size}"
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(turnNotifyKey) {
+        if (turnNotifyKey != null) {
+            triggerTurnVibration(context)
+        }
+    }
+
+    // Track seat & center pile screen coordinates for card-flight animation
+    val seatCenters = remember { mutableStateMapOf<String, Offset>() }
+    var tablePileCenter by remember { mutableStateOf(Offset.Zero) }
+    val playFlyProgress = remember { Animatable(1f) }
+    var playStartDelta by remember { mutableStateOf(Offset.Zero) }
+    val playedSignature = remember(snapshot.handNumber, snapshot.samLastPlayPlayerId, snapshot.communityCards) {
+        if (snapshot.communityCards.isEmpty()) ""
+        else "${snapshot.handNumber}|${snapshot.samLastPlayPlayerId}|${snapshot.communityCards.joinToString(",")}"
+    }
+    LaunchedEffect(playedSignature) {
+        if (playedSignature.isNotBlank()) {
+            val source = snapshot.samLastPlayPlayerId?.let { seatCenters[it] }
+            playStartDelta = if (source != null && tablePileCenter != Offset.Zero) {
+                Offset(
+                    x = (source.x - tablePileCenter.x).coerceIn(-680f, 680f),
+                    y = (source.y - tablePileCenter.y).coerceIn(-760f, 760f)
+                )
+            } else if (snapshot.samLastPlayPlayerId == snapshot.selfPlayerId) {
+                Offset(0f, 380f)
+            } else {
+                Offset(0f, -320f)
+            }
+            playFlyProgress.snapTo(0f)
+            playFlyProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.72f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
 
     val selfPlayer = snapshot.selfPlayer
     val myCards = selfPlayer?.visibleCards.orEmpty()
@@ -240,8 +304,12 @@ fun SamLocTableScreen(
                         player = opp,
                         isActiveTurn = snapshot.activePlayerId == opp.id && snapshot.gameStage == GameStage.SAM_PLAYING,
                         isBaoSam = snapshot.samBaoSamPlayerId == opp.id,
+                        isJustPlayed = snapshot.samLastPlayPlayerId == opp.id && snapshot.communityCards.isNotEmpty(),
                         turnRemainingSec = snapshot.turnRemainingSeconds,
-                        revealCards = isHandOver
+                        revealCards = isHandOver,
+                        modifier = Modifier.onGloballyPositioned { coords ->
+                            seatCenters[opp.id] = coords.boundsInRoot().center
+                        }
                     )
                 }
             }
@@ -278,22 +346,26 @@ fun SamLocTableScreen(
                         }
                     }
 
-                    // Table Pile (Last played combo)
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.24f),
-                        shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(
-                            1.2.dp,
-                            if (snapshot.samBaoSamPlayerId != null) AmberTimer else BrassGold.copy(alpha = 0.35f)
-                        ),
+                    // Table Pile (Last played combo — unclipped so cards visibly fly in from the player)
+                    Box(
                         modifier = Modifier
                             .widthIn(max = 520.dp)
                             .fillMaxWidth()
+                            .zIndex(4f)
+                            .background(Color.Black.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
+                            .border(
+                                width = 1.2.dp,
+                                color = if (snapshot.samBaoSamPlayerId != null) AmberTimer else BrassGold.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(24.dp)
+                            )
+                            .onGloballyPositioned { coords ->
+                                tablePileCenter = coords.boundsInRoot().center
+                            }
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 16.dp),
+                                .padding(horizontal = 12.dp, vertical = 14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -333,18 +405,46 @@ fun SamLocTableScreen(
                                     )
                                 }
 
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy((-14).dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                BoxWithConstraints(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    snapshot.communityCards.forEach { code ->
-                                        PlayingCardView(
-                                            cardCode = code,
-                                            width = 52.dp,
-                                            height = 74.dp,
-                                            isHighlighted = true
-                                        )
+                                    val count = snapshot.communityCards.size
+                                    val pileCardW = if (maxWidth < 340.dp) 46.dp else 52.dp
+                                    val pileCardH = if (maxWidth < 340.dp) 66.dp else 74.dp
+                                    val pileSpacing = if (count <= 1) {
+                                        0.dp
+                                    } else {
+                                        val maxStep = (maxWidth - 8.dp - pileCardW) / (count - 1)
+                                        val idealStep = pileCardW - 10.dp
+                                        val chosenStep = minOf(idealStep, maxStep).coerceAtLeast(22.dp)
+                                        chosenStep - pileCardW
+                                    }
+                                    val t = playFlyProgress.value
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(pileSpacing),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        snapshot.communityCards.forEachIndexed { idx, code ->
+                                            val fanAngle = ((idx - (count - 1) / 2f) * 7f) * (1f - t)
+                                            Box(
+                                                modifier = Modifier.graphicsLayer {
+                                                    translationX = playStartDelta.x * (1f - t)
+                                                    translationY = playStartDelta.y * (1f - t)
+                                                    scaleX = 0.56f + 0.44f * t
+                                                    scaleY = 0.56f + 0.44f * t
+                                                    rotationZ = fanAngle
+                                                    alpha = (0.3f + 0.7f * t).coerceIn(0f, 1f)
+                                                }
+                                            ) {
+                                                PlayingCardView(
+                                                    cardCode = code,
+                                                    width = pileCardW,
+                                                    height = pileCardH,
+                                                    isHighlighted = true
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -394,7 +494,11 @@ fun SamLocTableScreen(
                     width = 1.2.dp,
                     color = if (snapshot.isMyTurn) BrassGold else MaterialTheme.colorScheme.outline
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        seatCenters[snapshot.selfPlayerId] = coords.boundsInRoot().center
+                    }
             ) {
                 Column(
                     modifier = Modifier
@@ -509,19 +613,29 @@ fun SamLocTableScreen(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    // Interactive 10-card hand fan
+                    // Interactive 10-card hand fan (auto-fits all 10 cards cleanly inside screen width)
                     if (myCards.isNotEmpty()) {
-                        Box(
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(106.dp),
+                                .height(104.dp),
                             contentAlignment = Alignment.BottomCenter
                         ) {
+                            val cardCount = myCards.size
+                            val cardW = if (maxWidth < 360.dp) 48.dp else 54.dp
+                            val cardH = if (maxWidth < 360.dp) 70.dp else 78.dp
+                            val spacing = if (cardCount <= 1) {
+                                0.dp
+                            } else {
+                                val maxStep = (maxWidth - 4.dp - cardW) / (cardCount - 1)
+                                val idealStep = cardW - 10.dp
+                                val chosenStep = minOf(idealStep, maxStep).coerceAtLeast(22.dp)
+                                chosenStep - cardW
+                            }
+
                             Row(
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy((-14).dp),
+                                modifier = Modifier.padding(bottom = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(spacing),
                                 verticalAlignment = Alignment.Bottom
                             ) {
                                 myCards.forEach { code ->
@@ -545,8 +659,8 @@ fun SamLocTableScreen(
                                     ) {
                                         PlayingCardView(
                                             cardCode = code,
-                                            width = 56.dp,
-                                            height = 80.dp,
+                                            width = cardW,
+                                            height = cardH,
                                             isHighlighted = isSelected
                                         )
                                     }
@@ -916,22 +1030,25 @@ private fun SamOpponentSeatCard(
     player: PlayerView,
     isActiveTurn: Boolean,
     isBaoSam: Boolean,
+    isJustPlayed: Boolean,
     turnRemainingSec: Int,
-    revealCards: Boolean
+    revealCards: Boolean,
+    modifier: Modifier = Modifier
 ) {
     val oneCardWarning = player.cardCount == 1 && !revealCards && !player.isEliminated
     val borderColor = when {
         isBaoSam -> AmberTimer
         oneCardWarning -> CrimsonBet
         isActiveTurn -> BrassGold
+        isJustPlayed -> MintTeal
         else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
     }
 
     Surface(
         color = ObsidianSurface.copy(alpha = if (player.hasPassed) 0.65f else 0.92f),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(if (isActiveTurn || oneCardWarning || isBaoSam) 1.6.dp else 1.dp, borderColor),
-        modifier = Modifier
+        border = BorderStroke(if (isActiveTurn || oneCardWarning || isBaoSam || isJustPlayed) 1.6.dp else 1.dp, borderColor),
+        modifier = modifier
             .widthIn(min = 122.dp, max = 165.dp)
             .alpha(if (player.isConnected) 1f else 0.55f)
     ) {

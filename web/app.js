@@ -84,6 +84,9 @@ class CafePokerWebApp {
     this.latestClientRoomDoc = null;
     this.latestClientPrivateHand = null;
     this.hostSyncQueue = Promise.resolve();
+    this.lastTurnNotifiedKey = null;
+    this.lastSamPlaySig = "";
+    this.audioCtx = null;
 
     this.init();
   }
@@ -129,6 +132,173 @@ class CafePokerWebApp {
         this.service.closeRoom(this.activeRoomId).catch(() => {});
       }
     });
+
+    window.addEventListener("resize", () => this.fitSamCardFans());
+
+    // Unlock subtle Web Audio cue on first user gesture (for iOS Safari where navigator.vibrate is unavailable)
+    const unlockAudio = () => {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx && !this.audioCtx) {
+          this.audioCtx = new AudioCtx();
+        }
+        if (this.audioCtx && this.audioCtx.state === "suspended") {
+          this.audioCtx.resume().catch(() => {});
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("pointerdown", unlockAudio, { passive: true });
+  }
+
+  triggerTurnFeedback() {
+    // 1. Hardware vibration (Android Chrome / supported mobile browsers)
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate([60, 65, 95]);
+      }
+    } catch {
+      // ignore
+    }
+
+    // 2. Subtle crisp double-tone tactile chime (helps iPhone/Safari users immediately notice their turn)
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!this.audioCtx) this.audioCtx = new AudioCtx();
+      if (this.audioCtx.state === "suspended") {
+        this.audioCtx.resume().catch(() => {});
+      }
+      if (this.audioCtx.state !== "running") return;
+      const now = this.audioCtx.currentTime;
+      [520, 680].forEach((freq, idx) => {
+        const osc = this.audioCtx.createOscillator();
+        const gain = this.audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.085);
+        gain.gain.exponentialRampToValueAtTime(0.055, now + idx * 0.085 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + idx * 0.085 + 0.09);
+        osc.connect(gain);
+        gain.connect(this.audioCtx.destination);
+        osc.start(now + idx * 0.085);
+        osc.stop(now + idx * 0.085 + 0.095);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  fitSamCardFans() {
+    const fitRow = (containerSelector, itemSelector, minStep, idealInset) => {
+      const container = document.querySelector(containerSelector);
+      if (!container) return;
+      const items = [...container.querySelectorAll(itemSelector)];
+      if (items.length === 0) return;
+      if (items.length === 1) {
+        items[0].style.marginLeft = "0px";
+        return;
+      }
+      const avail = Math.max(210, container.clientWidth - 8);
+      const cardW = items[0].getBoundingClientRect().width || 46;
+      const maxStep = (avail - cardW) / (items.length - 1);
+      const step = Math.max(minStep, Math.min(cardW - idealInset, maxStep));
+      const overlap = Math.floor(step - cardW);
+      items.forEach((el, idx) => {
+        el.style.marginLeft = idx === 0 ? "0px" : `${overlap}px`;
+      });
+    };
+
+    fitRow(".sam-hand-fan", ".sam-card-btn", 20, 8);
+    fitRow("#sam-center-cards", ".sam-played-card", 22, 10);
+  }
+
+  runPostRenderEffects() {
+    this.fitSamCardFans();
+
+    if (this.state.screen !== "TABLE" || !this.state.snapshot) {
+      this.lastTurnNotifiedKey = null;
+      this.lastSamPlaySig = "";
+      return;
+    }
+
+    const snap = this.state.snapshot;
+    const isSam = snap.gameType === "SAM_LOC";
+    const isActiveStage = isSam
+      ? snap.stage === "SAM_PLAYING"
+      : ["PREFLOP", "FLOP", "TURN", "RIVER"].includes(snap.stage);
+    const isMyTurn = isActiveStage && snap.activePlayerId === snap.selfPlayerId;
+
+    if (isMyTurn) {
+      const turnKey = isSam
+        ? `${snap.handNumber}_SAM_${snap.activePlayerId}_${snap.samLastPlayPlayerId || ""}_${snap.communityCards.length}`
+        : `${snap.handNumber}_${snap.stage}_${snap.activePlayerId}`;
+      if (turnKey !== this.lastTurnNotifiedKey) {
+        this.lastTurnNotifiedKey = turnKey;
+        this.triggerTurnFeedback();
+        const selfPanel = document.querySelector(".self-panel.my-turn");
+        if (selfPanel) {
+          selfPanel.classList.remove("turn-arrived");
+          void selfPanel.offsetWidth;
+          selfPanel.classList.add("turn-arrived");
+        }
+      }
+    } else {
+      this.lastTurnNotifiedKey = null;
+    }
+
+    // Sâm Lốc: animate newly played cards flying from the exact player who played them
+    if (isSam) {
+      const sig =
+        snap.communityCards.length > 0
+          ? `${snap.handNumber}|${snap.samLastPlayPlayerId || ""}|${snap.communityCards.join(",")}`
+          : "";
+      if (sig && sig !== this.lastSamPlaySig) {
+        this.lastSamPlaySig = sig;
+        const centerRow = document.getElementById("sam-center-cards");
+        const cards = centerRow ? [...centerRow.querySelectorAll(".sam-played-card")] : [];
+        if (centerRow && cards.length > 0 && typeof cards[0].animate === "function") {
+          const centerRect = centerRow.getBoundingClientRect();
+          const sourceEl = snap.samLastPlayPlayerId
+            ? document.querySelector(`[data-seat-id="${CSS.escape(snap.samLastPlayPlayerId)}"]`)
+            : null;
+          let dx = 0;
+          let dy = snap.samLastPlayPlayerId === snap.selfPlayerId ? 240 : 120;
+          if (sourceEl) {
+            const srcRect = sourceEl.getBoundingClientRect();
+            dx = srcRect.left + srcRect.width / 2 - (centerRect.left + centerRect.width / 2);
+            dy = srcRect.top + srcRect.height / 2 - (centerRect.top + centerRect.height / 2);
+            dx = Math.max(-360, Math.min(360, dx));
+            dy = Math.max(-440, Math.min(440, dy));
+          }
+          const mid = (cards.length - 1) / 2;
+          cards.forEach((cardEl, idx) => {
+            const rot = (idx - mid) * 7;
+            cardEl.animate(
+              [
+                {
+                  transform: `translate(${dx}px, ${dy}px) scale(0.55) rotate(${rot}deg)`,
+                  opacity: 0.28
+                },
+                {
+                  transform: "translate(0px, 0px) scale(1) rotate(0deg)",
+                  opacity: 1
+                }
+              ],
+              {
+                duration: 420,
+                delay: Math.min(idx * 35, 180),
+                easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+                fill: "backwards"
+              }
+            );
+          });
+        }
+      } else if (!sig) {
+        this.lastSamPlaySig = "";
+      }
+    }
   }
 
   showToast(msg) {
@@ -861,13 +1031,16 @@ class CafePokerWebApp {
   }
 
   // --- Rendering ---
-  renderCardHtml(code, sizeClass = "") {
+  renderCardHtml(code, sizeClass = "", showCornerSuit = false) {
     const parsed = parseCardCode(code);
     if (!parsed) return `<div class="card-placeholder"></div>`;
     const redClass = parsed.suit.isRed ? "red" : "";
     return `
       <div class="playing-card ${sizeClass} ${redClass}">
-        <div class="card-top">${esc(parsed.rank.display)}</div>
+        <div class="card-top">
+          <span>${esc(parsed.rank.display)}</span>
+          ${showCornerSuit ? `<span class="card-suit-corner">${esc(parsed.suit.symbol)}</span>` : ""}
+        </div>
         <div class="card-mid">${esc(parsed.suit.symbol)}</div>
       </div>
     `;
@@ -1607,7 +1780,7 @@ class CafePokerWebApp {
 
     const centerCardsHtml =
       snap.communityCards.length > 0
-        ? snap.communityCards.map((c) => this.renderCardHtml(c)).join("")
+        ? snap.communityCards.map((c) => `<div class="sam-played-card">${this.renderCardHtml(c, "", true)}</div>`).join("")
         : `<div style="color:var(--muted);font-size:0.86rem;">Vòng đánh mới — chọn bộ bài để ra quân</div>`;
 
     const winnerSpotlightHtml = isShowdown
@@ -1674,8 +1847,9 @@ class CafePokerWebApp {
             ? `<div class="row" style="flex-wrap:wrap;gap:3px;margin-top:3px;">${p.visibleCards.map((c) => this.renderCardHtml(c, "sm")).join("")}</div>`
             : "";
 
+        const isJustPlayed = snap.samLastPlayPlayerId === p.id && snap.communityCards.length > 0;
         return `
-          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${p.hasPassed || p.eliminated ? "folded" : ""}">
+          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${isJustPlayed ? "just-played" : ""} ${p.hasPassed || p.eliminated ? "folded" : ""}" data-seat-id="${esc(p.id)}">
             <div class="row-between">
               <strong style="font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</strong>
               <span class="pill ${cardCount === 1 && isPlaying ? "crimson" : "mint"} mono">
@@ -1718,7 +1892,7 @@ class CafePokerWebApp {
         ? myCards
             .map((code) => {
               const lifted = this.state.samSelectedCards.has(code);
-              return `<button type="button" class="sam-card-btn ${lifted ? "lifted" : ""}" data-sam-card="${esc(code)}">${this.renderCardHtml(code)}</button>`;
+              return `<button type="button" class="sam-card-btn ${lifted ? "lifted" : ""}" data-sam-card="${esc(code)}">${this.renderCardHtml(code, "", true)}</button>`;
             })
             .join("")
         : `<div style="color:var(--muted);font-size:0.85rem;padding:14px 0;">${
@@ -1759,7 +1933,7 @@ class CafePokerWebApp {
                 ? `<div style="font-size:0.82rem;color:var(--mint);font-weight:700;">${esc(snap.samLastPlayPlayerName)}: ${esc(snap.samLastPlayLabel)}</div>`
                 : ""
             }
-            <div class="sam-combo-row">${centerCardsHtml}</div>
+            <div class="sam-combo-row" id="sam-center-cards">${centerCardsHtml}</div>
             <div class="event-banner">${esc(snap.lastEventBanner || "Sâm Lốc Online")}</div>
           </div>
 
@@ -1770,7 +1944,7 @@ class CafePokerWebApp {
           ${
             self
               ? `
-            <div class="self-panel ${isMyTurn ? "my-turn" : ""}">
+            <div class="self-panel ${isMyTurn ? "my-turn" : ""}" data-seat-id="${esc(self.id)}">
               <div class="row-between">
                 <div class="row" style="gap:6px;">
                   <strong style="font-size:0.98rem;">${esc(self.name)}</strong>
@@ -1973,6 +2147,7 @@ class CafePokerWebApp {
 
     this.root.innerHTML = mainHtml + this.renderModalHtml() + this.renderChatDrawerHtml() + chatToastHtml + toastHtml;
     this.bindEvents();
+    this.runPostRenderEffects();
 
     const chatBox = document.getElementById("chat-scroll-box");
     if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
