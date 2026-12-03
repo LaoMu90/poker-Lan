@@ -125,7 +125,9 @@ class LanRoomDiscovery(
                     turnTimeoutSeconds = parsed.turnTimeoutSeconds,
                     hasPassword = parsed.hasPassword,
                     isLocked = parsed.isLocked,
-                    lastSeenMs = System.currentTimeMillis()
+                    lastSeenMs = System.currentTimeMillis(),
+                    gameType = parsed.gameType,
+                    samBetPerCard = parsed.samBetPerCard
                 )
                 roomsById[discovered.roomId] = discovered
                 publishRooms()

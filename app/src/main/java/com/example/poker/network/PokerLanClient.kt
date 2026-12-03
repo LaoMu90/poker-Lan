@@ -114,13 +114,18 @@ class PokerLanClient {
         }
     }
 
-    fun sendAction(action: PlayerActionType, raiseToAmount: Int? = null) {
+    fun sendAction(
+        action: PlayerActionType,
+        raiseToAmount: Int? = null,
+        cardCodes: List<String> = emptyList()
+    ) {
         scope.launch {
             sendWire(
                 WireMessage(
                     type = LanConstants.TYPE_ACTION,
                     action = action.name,
-                    amount = raiseToAmount
+                    amount = raiseToAmount,
+                    cards = cardCodes.ifEmpty { null }
                 )
             )
         }

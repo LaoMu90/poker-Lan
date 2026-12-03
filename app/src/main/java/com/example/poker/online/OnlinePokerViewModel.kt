@@ -3,9 +3,11 @@ package com.example.poker.online
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.poker.data.PlayerPrefsStore
-import com.example.poker.engine.PokerGameEngine
+import com.example.poker.engine.CardGameEngine
+import com.example.poker.engine.createCardGameEngine
 import com.example.poker.model.ChatMessage
 import com.example.poker.model.GameStage
+import com.example.poker.model.GameType
 import com.example.poker.model.PlayerActionType
 import com.example.poker.model.RoomConfig
 import com.example.poker.model.TableSnapshot
@@ -37,6 +39,7 @@ enum class OnlineScreen {
 
 data class OnlinePokerUiState(
     val screen: OnlineScreen = OnlineScreen.HUB,
+    val selectedGameType: GameType = GameType.POKER,
     val savedPlayerName: String = "",
     val openRooms: List<OnlineRoomListing> = emptyList(),
     val isLoadingRooms: Boolean = true,
@@ -55,16 +58,20 @@ class OnlinePokerViewModel(
     private val repository: OnlinePokerRepository,
     private val prefsStore: PlayerPrefsStore,
     private val currentUserId: String,
-    private val currentUserDisplayName: String
+    private val currentUserDisplayName: String,
+    initialGameType: GameType = GameType.POKER
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        OnlinePokerUiState(savedPlayerName = currentUserDisplayName)
+        OnlinePokerUiState(
+            selectedGameType = initialGameType,
+            savedPlayerName = currentUserDisplayName
+        )
     )
     val uiState: StateFlow<OnlinePokerUiState> = _uiState.asStateFlow()
 
     private val engineMutex = Mutex()
-    private var hostEngine: PokerGameEngine? = null
+    private var hostEngine: CardGameEngine? = null
     private var hostPasswordHash: String = ""
     private var activeRoomId: String? = null
     private var activeHostUid: String? = null
@@ -113,6 +120,10 @@ class OnlinePokerViewModel(
         }
     }
 
+    fun selectGameType(gameType: GameType) {
+        _uiState.update { it.copy(selectedGameType = gameType) }
+    }
+
     fun openCreateRoom() {
         _uiState.update { it.copy(screen = OnlineScreen.CREATE_ROOM, errorMessage = null) }
     }
@@ -147,16 +158,20 @@ class OnlinePokerViewModel(
         roomName: String,
         password: String,
         startingChips: Int,
-        turnTimeoutSeconds: Int
+        turnTimeoutSeconds: Int,
+        gameType: GameType = _uiState.value.selectedGameType,
+        samBetPerCard: Int = 50
     ) {
         val cleanName = playerName.trim().take(20).ifEmpty { currentUserDisplayName.ifBlank { "Chủ Bàn" } }
-        val cleanRoom = roomName.trim().take(28).ifEmpty { "Cafe Poker Online" }
+        val defaultTitle = if (gameType == GameType.SAM_LOC) "Sâm Lốc Online" else "Cafe Poker Online"
+        val cleanRoom = roomName.trim().take(28).ifEmpty { defaultTitle }
         val safeChips = startingChips.coerceIn(100, 1_000_000)
         val safeTimer = turnTimeoutSeconds.coerceIn(10, 90)
+        val safeSamBet = samBetPerCard.coerceIn(1, 100_000)
         val pwdHash = OnlineCryptoUtils.sha256Hex(password)
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            _uiState.update { it.copy(isBusy = true, errorMessage = null, selectedGameType = gameType) }
             prefsStore.savePlayerName(cleanName)
             currentSelfDisplayName = cleanName
 
@@ -168,9 +183,11 @@ class OnlinePokerViewModel(
                 password = password.trim(),
                 startingChips = safeChips,
                 turnTimeoutSeconds = safeTimer,
-                maxPlayers = 8
+                maxPlayers = gameType.maxPlayersDefault,
+                gameType = gameType,
+                samBetPerCard = safeSamBet
             )
-            val engine = PokerGameEngine(roomId = roomCode, config = config)
+            val engine = createCardGameEngine(roomId = roomCode, config = config)
             engine.addPlayer(id = currentUserId, rawName = cleanName, isHost = true)
 
             val publicSnapshot = engine.buildPublicSnapshot(hostIp = "ONLINE", hostPort = 0)
@@ -402,15 +419,22 @@ class OnlinePokerViewModel(
                         responseMsg = "Hành động không hợp lệ."
                     } else {
                         val prevHand = engine.handNumber
+                        val cardCodes = if (action == PlayerActionType.SAM_PLAY && cmd.note.isNotBlank()) {
+                            cmd.note.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        } else {
+                            emptyList()
+                        }
                         val res = engine.applyAction(
                             playerId = cmd.senderUid,
                             action = action,
-                            raiseToAmount = if (cmd.amount > 0) cmd.amount else null
+                            raiseToAmount = if (cmd.amount > 0) cmd.amount else null,
+                            cardCodes = cardCodes
                         )
                         accepted = res.accepted
                         responseMsg = if (res.accepted) "OK" else (res.errorMessage ?: "Không thể thực hiện.")
                         announcement = res.systemAnnouncement
-                        forcePrivateSync = engine.handNumber != prevHand
+                        forcePrivateSync = (engine.handNumber != prevHand) ||
+                            (engine.config.gameType == GameType.SAM_LOC && action == PlayerActionType.SAM_PLAY)
                     }
                 }
 
@@ -456,7 +480,7 @@ class OnlinePokerViewModel(
                 var timeoutAnnouncement: String? = null
                 engineMutex.withLock {
                     val engine = hostEngine ?: return@withLock
-                    if (engine.stage in listOf(GameStage.PREFLOP, GameStage.FLOP, GameStage.TURN, GameStage.RIVER)) {
+                    if (engine.isActivePlayStage()) {
                         val res = engine.onTimerTick()
                         val hostView = engine.buildSnapshotForPlayer(currentUserId, "ONLINE", 0)
                         _uiState.update { state ->
@@ -470,7 +494,8 @@ class OnlinePokerViewModel(
                         if (res != null) {
                             timeoutAnnouncement = res.systemAnnouncement
                             ticksSinceRemoteSync = 0
-                            syncHostStateLocked(roomId, forcePrivateHands = false)
+                            val needsSamHandSync = engine.config.gameType == GameType.SAM_LOC
+                            syncHostStateLocked(roomId, forcePrivateHands = needsSamHandSync)
                         } else if (urgent || ticksSinceRemoteSync >= 3) {
                             ticksSinceRemoteSync = 0
                             syncHostStateLocked(roomId, forcePrivateHands = false)
@@ -543,13 +568,15 @@ class OnlinePokerViewModel(
                     currentMemberUids = roomDoc.memberUids
 
                     val mergedPlayers = roomDoc.snapshot.players.map { p ->
-                        if (p.id == currentUserId &&
-                            p.visibleCards.isEmpty() &&
+                        val usePrivateHand = p.id == currentUserId &&
                             privateHand != null &&
                             privateHand.handNumber == roomDoc.snapshot.handNumber &&
-                            privateHand.cards.isNotEmpty()
-                        ) {
-                            p.copy(visibleCards = privateHand.cards)
+                            (
+                                (roomDoc.snapshot.isSamLoc && roomDoc.snapshot.gameStage == GameStage.SAM_PLAYING) ||
+                                    (p.visibleCards.isEmpty() && privateHand.cards.isNotEmpty())
+                                )
+                        if (usePrivateHand) {
+                            p.copy(visibleCards = privateHand!!.cards)
                         } else {
                             p
                         }
@@ -647,7 +674,11 @@ class OnlinePokerViewModel(
         }
     }
 
-    fun sendAction(action: PlayerActionType, raiseToAmount: Int? = null) {
+    fun sendAction(
+        action: PlayerActionType,
+        raiseToAmount: Int? = null,
+        cardCodes: List<String> = emptyList()
+    ) {
         val roomId = activeRoomId ?: return
         if (_uiState.value.isHost) {
             viewModelScope.launch {
@@ -656,10 +687,12 @@ class OnlinePokerViewModel(
                 engineMutex.withLock {
                     val engine = hostEngine ?: return@withLock
                     val prevHand = engine.handNumber
-                    val res = engine.applyAction(currentUserId, action, raiseToAmount)
+                    val res = engine.applyAction(currentUserId, action, raiseToAmount, cardCodes)
                     if (res.accepted) {
                         announcement = res.systemAnnouncement
-                        syncHostStateLocked(roomId, forcePrivateHands = engine.handNumber != prevHand)
+                        val forcePrivate = (engine.handNumber != prevHand) ||
+                            (engine.config.gameType == GameType.SAM_LOC && action == PlayerActionType.SAM_PLAY)
+                        syncHostStateLocked(roomId, forcePrivateHands = forcePrivate)
                     } else {
                         err = res.errorMessage
                     }
@@ -679,7 +712,8 @@ class OnlinePokerViewModel(
                     senderName = currentSelfDisplayName,
                     commandType = "ACTION",
                     actionName = action.name,
-                    amount = raiseToAmount ?: 0
+                    amount = raiseToAmount ?: 0,
+                    note = if (cardCodes.isNotEmpty()) cardCodes.joinToString(",") else ""
                 )
                 res.onFailure { e ->
                     _uiState.update { it.copy(errorMessage = "Gửi hành động thất bại: ${e.localizedMessage ?: "Lỗi mạng"}") }

@@ -317,9 +317,14 @@ fun LobbyScreen(
                             }
 
                             Text(
-                                text = "Mù nhỏ / Mù lớn: ${snapshot.smallBlind} / ${snapshot.bigBlind} chip",
+                                text = if (snapshot.isSamLoc) {
+                                    "Sâm Lốc • Cược %,d chip/lá • Cóng x15 • Chặt 2 x10 • Tối đa %d người"
+                                        .format(snapshot.samBetPerCard, snapshot.maxPlayers)
+                                } else {
+                                    "Poker Hold'em • Mù nhỏ / Mù lớn: ${snapshot.smallBlind} / ${snapshot.bigBlind} chip"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (snapshot.isSamLoc) MintTeal else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

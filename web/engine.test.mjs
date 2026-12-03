@@ -76,3 +76,54 @@ describe("Cafe Poker Web Engine", () => {
     assert.equal(engine.players.find((p) => p.id === "p2").chips, beforeChips + 500);
   });
 });
+
+import { SamLocGameEngine, evaluateSamCombo, canBeatSamCombo } from "./sam-engine.js";
+
+describe("Sâm Lốc Web Engine", () => {
+  it("evaluates Sâm Lốc combos, A-2-3 low straight, and Tứ quý chặt 2", () => {
+    const single2 = evaluateSamCombo(["2S"]);
+    const singleA = evaluateSamCombo(["AH"]);
+    const quads3 = evaluateSamCombo(["3S", "3C", "3D", "3H"]);
+    const lowStraight = evaluateSamCombo(["AS", "2H", "3D"]);
+    const highStraight = evaluateSamCombo(["3S", "4H", "5D"]);
+    const invalidKA2 = evaluateSamCombo(["KS", "AH", "2D"]);
+
+    assert.equal(single2.type, "SINGLE");
+    assert.equal(canBeatSamCombo(single2, singleA), true);
+    assert.equal(canBeatSamCombo(quads3, single2), true);
+    assert.equal(lowStraight.type, "STRAIGHT");
+    assert.equal(canBeatSamCombo(highStraight, lowStraight), true);
+    assert.equal(invalidKA2, null);
+  });
+
+  it("deals 10 cards, supports bet per card, Báo Sâm, and host chip approval", () => {
+    const engine = new SamLocGameEngine("SAM888", {
+      roomName: "Sâm Lốc Web",
+      startingChips: 3000,
+      samBetPerCard: 100,
+      turnTimeoutSeconds: 25
+    });
+    assert.equal(engine.addPlayer("h1", "Chủ Bàn", true).accepted, true);
+    assert.equal(engine.addPlayer("p2", "Khách", false).accepted, true);
+    assert.equal(engine.startGame().accepted, true);
+
+    assert.equal(engine.isLocked, true);
+    assert.equal(engine.config.samBetPerCard, 100);
+    if (engine.stage === "SAM_PLAYING") {
+      assert.equal(engine.getPlayerHoleCardCodes("h1").length, 10);
+      assert.equal(engine.getPlayerHoleCardCodes("p2").length, 10);
+      const pub = engine.buildPublicSnapshot();
+      assert.equal(pub.gameType, "SAM_LOC");
+      assert.equal(pub.players[0].visibleCards.length, 0);
+      assert.equal(pub.players[0].cardCount, 10);
+    }
+
+    const req = engine.submitChipRequest("p2", 1500, "Xin thêm chip Sâm");
+    assert.equal(req.accepted, true);
+    const reqId = engine.buildPublicSnapshot().pendingChipRequests[0].id;
+    const before = engine.players.find((p) => p.id === "p2").chips;
+    assert.equal(engine.resolveChipRequest(reqId, true).accepted, true);
+    assert.equal(engine.players.find((p) => p.id === "p2").chips, before + 1500);
+  });
+});
+

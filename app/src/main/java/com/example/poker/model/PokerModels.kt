@@ -64,12 +64,23 @@ enum class HandCategory(val rankValue: Int, val viName: String) {
     ROYAL_FLUSH(9, "Thùng phá sảnh lớn")
 }
 
+enum class GameType(val viName: String, val shortBadge: String, val maxPlayersDefault: Int) {
+    POKER("Texas Hold'em Poker", "POKER", 8),
+    SAM_LOC("Sâm Lốc", "SÂM LỐC", 5);
+
+    companion object {
+        fun fromName(name: String?): GameType =
+            entries.firstOrNull { it.name == name } ?: POKER
+    }
+}
+
 enum class GameStage(val viLabel: String) {
     LOBBY("Phòng chờ"),
     PREFLOP("Pre-Flop"),
     FLOP("Flop"),
     TURN("Turn"),
     RIVER("River"),
+    SAM_PLAYING("Đang đánh Sâm"),
     SHOWDOWN("Lật bài"),
     MATCH_OVER("Kết thúc trận")
 }
@@ -80,7 +91,10 @@ enum class PlayerActionType {
     CALL,
     BET,
     RAISE,
-    ALL_IN
+    ALL_IN,
+    SAM_PLAY,
+    SAM_PASS,
+    SAM_BAO_SAM
 }
 
 data class RoomConfig(
@@ -88,11 +102,20 @@ data class RoomConfig(
     val password: String,
     val startingChips: Int,
     val turnTimeoutSeconds: Int,
-    val maxPlayers: Int = 8
+    val maxPlayers: Int = 8,
+    val gameType: GameType = GameType.POKER,
+    val samBetPerCard: Int = 50
 ) {
     val hasPassword: Boolean get() = password.isNotBlank()
-    val smallBlind: Int get() = (startingChips / 100).coerceAtLeast(5)
-    val bigBlind: Int get() = smallBlind * 2
+    val effectiveMaxPlayers: Int
+        get() = if (gameType == GameType.SAM_LOC) maxPlayers.coerceIn(2, 5) else maxPlayers.coerceIn(2, 8)
+    val smallBlind: Int
+        get() = if (gameType == GameType.SAM_LOC) {
+            samBetPerCard.coerceIn(1, 100_000)
+        } else {
+            (startingChips / 100).coerceAtLeast(5)
+        }
+    val bigBlind: Int get() = (smallBlind * 2).coerceIn(2, 200_000)
 }
 
 data class DiscoveredRoom(
@@ -107,8 +130,12 @@ data class DiscoveredRoom(
     val turnTimeoutSeconds: Int,
     val hasPassword: Boolean,
     val isLocked: Boolean,
-    val lastSeenMs: Long
-)
+    val lastSeenMs: Long,
+    val gameType: String = GameType.POKER.name,
+    val samBetPerCard: Int = 50
+) {
+    val resolvedGameType: GameType get() = GameType.fromName(gameType)
+}
 
 @JsonClass(generateAdapter = true)
 data class ChatMessage(
@@ -140,7 +167,9 @@ data class PlayerView(
     val visibleCards: List<String>,
     val lastActionLabel: String,
     val winningHandLabel: String,
-    val wonAmount: Int
+    val wonAmount: Int,
+    val cardCount: Int = 0,
+    val hasPassed: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -189,8 +218,21 @@ data class TableSnapshot(
     val winningSummary: String,
     val lastEventBanner: String,
     val pendingChipRequests: List<ChipRequest> = emptyList(),
-    val selfPlayerId: String
+    val selfPlayerId: String,
+    val gameType: String = GameType.POKER.name,
+    val samBetPerCard: Int = 50,
+    val samLastPlayPlayerId: String? = null,
+    val samLastPlayPlayerName: String = "",
+    val samLastPlayLabel: String = "",
+    val samBaoSamPlayerId: String? = null,
+    val samCanBaoSam: Boolean = false
 ) {
+    val resolvedGameType: GameType
+        get() = GameType.fromName(gameType)
+
+    val isSamLoc: Boolean
+        get() = resolvedGameType == GameType.SAM_LOC
+
     val gameStage: GameStage
         get() = GameStage.entries.firstOrNull { it.name == stage } ?: GameStage.LOBBY
 
@@ -199,7 +241,13 @@ data class TableSnapshot(
 
     val isMyTurn: Boolean
         get() = activePlayerId != null && activePlayerId == selfPlayerId &&
-            gameStage in listOf(GameStage.PREFLOP, GameStage.FLOP, GameStage.TURN, GameStage.RIVER)
+            gameStage in listOf(
+                GameStage.PREFLOP,
+                GameStage.FLOP,
+                GameStage.TURN,
+                GameStage.RIVER,
+                GameStage.SAM_PLAYING
+            )
 
     val canDealNextAfterMatchOver: Boolean
         get() = players.count { it.chips > 0 && it.isConnected } >= 2

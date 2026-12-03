@@ -164,6 +164,8 @@ export class OnlineFirebaseService {
             return {
               roomId: d.id,
               roomName: String(data.roomName),
+              gameType: String(data.gameType || "POKER"),
+              samBetPerCard: Number(data.samBetPerCard ?? 50),
               hostName: String(data.hostName || "Chủ Bàn"),
               hostUid: String(data.hostUid),
               playerCount: Number(data.playerCount ?? 1),
@@ -205,10 +207,14 @@ export class OnlineFirebaseService {
 
   async createRoom({ roomId, hostName, passwordRequired, passwordHash, memberUids, snapshot }) {
     const uid = this.requireUid();
+    const gameType = snapshot.gameType === "SAM_LOC" ? "SAM_LOC" : "POKER";
+    const samBetPerCard = Math.max(1, Math.min(100000, Math.floor(Number(snapshot.samBetPerCard) || 50)));
     const payload = {
       hostUid: uid,
       hostName: String(hostName || "Chủ Bàn").trim().slice(0, 30) || "Chủ Bàn",
       roomName: String(snapshot.roomName || "Cafe Poker").trim().slice(0, 40) || "Cafe Poker",
+      gameType,
+      samBetPerCard,
       passwordRequired: Boolean(passwordRequired),
       passwordHash: String(passwordHash || "").slice(0, 64),
       locked: false,
@@ -225,9 +231,14 @@ export class OnlineFirebaseService {
       pot: Math.max(0, Math.floor(snapshot.pot)),
       currentBet: Math.max(0, Math.floor(snapshot.currentBet)),
       minRaiseIncrement: Math.max(0, Math.floor(snapshot.minRaiseIncrement)),
-      communityCards: (snapshot.communityCards || []).slice(0, 5),
+      communityCards: (snapshot.communityCards || []).slice(0, 10),
       activePlayerId: String(snapshot.activePlayerId || "").slice(0, 128),
       turnRemainingSeconds: Math.max(0, Math.min(90, Math.floor(snapshot.turnRemainingSeconds))),
+      samLastPlayPlayerId: String(snapshot.samLastPlayPlayerId || "").slice(0, 128),
+      samLastPlayPlayerName: String(snapshot.samLastPlayPlayerName || "").slice(0, 30),
+      samLastPlayLabel: String(snapshot.samLastPlayLabel || "").slice(0, 60),
+      samBaoSamPlayerId: String(snapshot.samBaoSamPlayerId || "").slice(0, 128),
+      samCanBaoSam: Boolean(snapshot.samCanBaoSam),
       winnerIds: (snapshot.winnerIds || []).slice(0, 8),
       handWinners: this._serializeWinners(snapshot.handWinners),
       winningSummary: String(snapshot.winningSummary || "").slice(0, 400),
@@ -252,9 +263,14 @@ export class OnlineFirebaseService {
       pot: Math.max(0, Math.floor(snapshot.pot)),
       currentBet: Math.max(0, Math.floor(snapshot.currentBet)),
       minRaiseIncrement: Math.max(0, Math.floor(snapshot.minRaiseIncrement)),
-      communityCards: (snapshot.communityCards || []).slice(0, 5),
+      communityCards: (snapshot.communityCards || []).slice(0, 10),
       activePlayerId: String(snapshot.activePlayerId || "").slice(0, 128),
       turnRemainingSeconds: Math.max(0, Math.min(90, Math.floor(snapshot.turnRemainingSeconds))),
+      samLastPlayPlayerId: String(snapshot.samLastPlayPlayerId || "").slice(0, 128),
+      samLastPlayPlayerName: String(snapshot.samLastPlayPlayerName || "").slice(0, 30),
+      samLastPlayLabel: String(snapshot.samLastPlayLabel || "").slice(0, 60),
+      samBaoSamPlayerId: String(snapshot.samBaoSamPlayerId || "").slice(0, 128),
+      samCanBaoSam: Boolean(snapshot.samCanBaoSam),
       winnerIds: (snapshot.winnerIds || []).slice(0, 8),
       handWinners: this._serializeWinners(snapshot.handWinners),
       winningSummary: String(snapshot.winningSummary || "").slice(0, 400),
@@ -282,7 +298,7 @@ export class OnlineFirebaseService {
       hostUid,
       playerUid,
       handNumber: Math.max(0, Math.floor(handNumber)),
-      cards: (cards || []).slice(0, 2),
+      cards: (cards || []).slice(0, 10),
       updatedAt: serverTimestamp()
     });
   }
@@ -489,7 +505,9 @@ export class OnlineFirebaseService {
       smallBlind: Boolean(p.smallBlind),
       bigBlind: Boolean(p.bigBlind),
       hasHoleCards: Boolean(p.hasHoleCards),
-      visibleCards: (p.visibleCards || []).slice(0, 2).map(String),
+      visibleCards: (p.visibleCards || []).slice(0, 10).map(String),
+      cardCount: Math.max(0, Math.min(10, Math.floor(Number(p.cardCount) || 0))),
+      hasPassed: Boolean(p.hasPassed),
       lastActionLabel: String(p.lastActionLabel || "").slice(0, 60),
       winningHandLabel: String(p.winningHandLabel || "").slice(0, 60),
       wonAmount: Math.floor(Number(p.wonAmount) || 0)
@@ -540,6 +558,8 @@ export class OnlineFirebaseService {
             bigBlind: Boolean(m.bigBlind),
             hasHoleCards: Boolean(m.hasHoleCards),
             visibleCards: Array.isArray(m.visibleCards) ? m.visibleCards.map(String) : [],
+            cardCount: Number(m.cardCount ?? (Array.isArray(m.visibleCards) ? m.visibleCards.length : 0)),
+            hasPassed: Boolean(m.hasPassed),
             lastActionLabel: String(m.lastActionLabel || ""),
             winningHandLabel: String(m.winningHandLabel || ""),
             wonAmount: Number(m.wonAmount ?? 0)
@@ -582,6 +602,8 @@ export class OnlineFirebaseService {
       snapshot: {
         roomId: d.id,
         roomName: String(data.roomName || "Cafe Poker"),
+        gameType: String(data.gameType || "POKER"),
+        samBetPerCard: Number(data.samBetPerCard ?? 50),
         hasPassword: Boolean(data.passwordRequired),
         isLocked: Boolean(data.locked),
         startingChips: Number(data.startingChips ?? 2000),
@@ -597,6 +619,11 @@ export class OnlineFirebaseService {
         communityCards: Array.isArray(data.communityCards) ? data.communityCards.map(String) : [],
         activePlayerId: String(data.activePlayerId || ""),
         turnRemainingSeconds: Number(data.turnRemainingSeconds ?? 30),
+        samLastPlayPlayerId: String(data.samLastPlayPlayerId || ""),
+        samLastPlayPlayerName: String(data.samLastPlayPlayerName || ""),
+        samLastPlayLabel: String(data.samLastPlayLabel || ""),
+        samBaoSamPlayerId: String(data.samBaoSamPlayerId || ""),
+        samCanBaoSam: Boolean(data.samCanBaoSam),
         players,
         winnerIds: Array.isArray(data.winnerIds) ? data.winnerIds.map(String) : [],
         handWinners,

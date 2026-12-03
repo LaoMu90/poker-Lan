@@ -42,6 +42,7 @@ export const STAGE_LABELS = {
   FLOP: "Flop",
   TURN: "Turn",
   RIVER: "River",
+  SAM_PLAYING: "Sâm Lốc",
   SHOWDOWN: "Lật bài",
   MATCH_OVER: "Kết thúc trận"
 };
@@ -928,6 +929,10 @@ export class PokerGameEngine {
     return [...after, ...before];
   }
 
+  isActivePlayStage() {
+    return this.stage === "PREFLOP" || this.stage === "FLOP" || this.stage === "TURN" || this.stage === "RIVER";
+  }
+
   buildPublicSnapshot() {
     return this.buildSnapshotForPlayer("");
   }
@@ -956,6 +961,8 @@ export class PokerGameEngine {
         bigBlind: p.id === this.bigBlindPlayerId,
         hasHoleCards: p.holeCards.length > 0,
         visibleCards: canSeeCards ? p.holeCards.map((c) => c.wireCode) : [],
+        cardCount: p.holeCards.length,
+        hasPassed: p.isFolded,
         lastActionLabel: p.lastActionLabel,
         winningHandLabel: revealNonFolded ? p.winningHandLabel : "",
         wonAmount: revealNonFolded ? p.wonAmount : 0
@@ -965,6 +972,8 @@ export class PokerGameEngine {
     return {
       roomId: this.roomId,
       roomName: this.config.roomName,
+      gameType: "POKER",
+      samBetPerCard: 50,
       hasPassword: this.config.hasPassword,
       isLocked: this.isLocked,
       startingChips: this.config.startingChips,
@@ -980,6 +989,11 @@ export class PokerGameEngine {
       communityCards: this.communityCards.map((c) => c.wireCode),
       activePlayerId: this.activePlayerId || "",
       turnRemainingSeconds: this.turnRemainingSeconds,
+      samLastPlayPlayerId: "",
+      samLastPlayPlayerName: "",
+      samLastPlayLabel: "",
+      samBaoSamPlayerId: "",
+      samCanBaoSam: false,
       players: playerViews,
       winnerIds: this.winnerIds,
       handWinners: revealNonFolded ? this.handWinners : [],

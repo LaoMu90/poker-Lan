@@ -30,6 +30,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.poker.data.PlayerPrefsStore
+import com.example.poker.model.GameType
 import com.example.poker.online.OnlinePokerRepository
 import com.example.poker.online.OnlinePokerViewModel
 import com.example.poker.online.OnlineScreen
@@ -45,6 +46,7 @@ import com.example.poker.ui.screens.LobbyScreen
 import com.example.poker.ui.screens.OnlineAuthScreen
 import com.example.poker.ui.screens.OnlineLobbyHubScreen
 import com.example.poker.ui.screens.PokerTableScreen
+import com.example.poker.ui.screens.SamLocTableScreen
 import com.example.ui.theme.LanPokerTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -69,13 +71,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun CafePokerRoot() {
     var isOnlineMode by rememberSaveable { mutableStateOf(false) }
+    var selectedGameType by rememberSaveable { mutableStateOf(GameType.POKER) }
 
     if (isOnlineMode) {
         OnlinePokerRoot(
+            initialGameType = selectedGameType,
             onExitOnlineMode = { isOnlineMode = false }
         )
     } else {
         LanPokerApp(
+            selectedGameType = selectedGameType,
+            onSelectGameType = { selectedGameType = it },
             onOpenOnlineMode = { isOnlineMode = true }
         )
     }
@@ -83,6 +89,7 @@ fun CafePokerRoot() {
 
 @Composable
 fun OnlinePokerRoot(
+    initialGameType: GameType,
     onExitOnlineMode: () -> Unit
 ) {
     val auth = remember { Firebase.auth }
@@ -98,6 +105,7 @@ fun OnlinePokerRoot(
                 userId = user.uid,
                 userDisplayName = user.displayName ?: "Người chơi",
                 userEmail = user.email,
+                initialGameType = initialGameType,
                 onExitOnlineMode = onExitOnlineMode
             )
         }
@@ -109,6 +117,7 @@ private fun OnlineAuthenticatedFlow(
     userId: String,
     userDisplayName: String,
     userEmail: String?,
+    initialGameType: GameType,
     onExitOnlineMode: () -> Unit
 ) {
     val context = LocalContext.current
@@ -127,11 +136,16 @@ private fun OnlineAuthenticatedFlow(
                     repository = repo,
                     prefsStore = prefs,
                     currentUserId = userId,
-                    currentUserDisplayName = userDisplayName
+                    currentUserDisplayName = userDisplayName,
+                    initialGameType = initialGameType
                 )
             }
         }
     )
+
+    LaunchedEffect(initialGameType) {
+        onlineViewModel.selectGameType(initialGameType)
+    }
 
     val uiState by onlineViewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -182,16 +196,19 @@ private fun OnlineAuthenticatedFlow(
                     isBusy = uiState.isBusy,
                     errorMessage = uiState.errorMessage,
                     onBack = onlineViewModel::navigateToHub,
-                    onCreateRoom = { playerName, roomName, password, chips, timer ->
+                    onCreateRoom = { playerName, roomName, password, chips, timer, gameType, samBetPerCard ->
                         onlineViewModel.createOnlineRoom(
                             playerName = playerName,
                             roomName = roomName,
                             password = password,
                             startingChips = chips,
-                            turnTimeoutSeconds = timer
+                            turnTimeoutSeconds = timer,
+                            gameType = gameType,
+                            samBetPerCard = samBetPerCard
                         )
                     },
-                    isOnlineMode = true
+                    isOnlineMode = true,
+                    initialGameType = uiState.selectedGameType
                 )
             }
 
@@ -214,20 +231,41 @@ private fun OnlineAuthenticatedFlow(
             OnlineScreen.TABLE -> {
                 val snap = uiState.snapshot
                 if (snap != null) {
-                    PokerTableScreen(
-                        snapshot = snap,
-                        isHost = uiState.isHost,
-                        unreadChatCount = uiState.unreadChatCount,
-                        latestChatToast = uiState.latestChatToast,
-                        onAction = onlineViewModel::sendAction,
-                        onDealNextHand = onlineViewModel::dealNextHand,
-                        onResetMatch = onlineViewModel::resetMatch,
-                        onRequestOrAddChips = onlineViewModel::requestOrAddChips,
-                        onApproveChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = true) },
-                        onRejectChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = false) },
-                        onOpenChat = { onlineViewModel.setChatOpen(true) },
-                        onLeaveOrClose = onlineViewModel::leaveOrCloseRoom
-                    )
+                    if (snap.isSamLoc) {
+                        SamLocTableScreen(
+                            snapshot = snap,
+                            isHost = uiState.isHost,
+                            unreadChatCount = uiState.unreadChatCount,
+                            latestChatToast = uiState.latestChatToast,
+                            onAction = { action, amount, cards ->
+                                onlineViewModel.sendAction(action, amount, cards)
+                            },
+                            onDealNextHand = onlineViewModel::dealNextHand,
+                            onResetMatch = onlineViewModel::resetMatch,
+                            onRequestOrAddChips = onlineViewModel::requestOrAddChips,
+                            onApproveChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = true) },
+                            onRejectChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = false) },
+                            onOpenChat = { onlineViewModel.setChatOpen(true) },
+                            onLeaveOrClose = onlineViewModel::leaveOrCloseRoom
+                        )
+                    } else {
+                        PokerTableScreen(
+                            snapshot = snap,
+                            isHost = uiState.isHost,
+                            unreadChatCount = uiState.unreadChatCount,
+                            latestChatToast = uiState.latestChatToast,
+                            onAction = { action, amount ->
+                                onlineViewModel.sendAction(action, amount)
+                            },
+                            onDealNextHand = onlineViewModel::dealNextHand,
+                            onResetMatch = onlineViewModel::resetMatch,
+                            onRequestOrAddChips = onlineViewModel::requestOrAddChips,
+                            onApproveChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = true) },
+                            onRejectChipRequest = { id -> onlineViewModel.resolveChipRequest(id, approved = false) },
+                            onOpenChat = { onlineViewModel.setChatOpen(true) },
+                            onLeaveOrClose = onlineViewModel::leaveOrCloseRoom
+                        )
+                    }
                 }
             }
         }
@@ -254,11 +292,17 @@ private fun OnlineAuthenticatedFlow(
 
 @Composable
 fun LanPokerApp(
+    selectedGameType: GameType,
+    onSelectGameType: (GameType) -> Unit,
     onOpenOnlineMode: () -> Unit,
     viewModel: PokerViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(selectedGameType) {
+        viewModel.selectGameType(selectedGameType)
+    }
 
     LaunchedEffect(uiState.infoMessage) {
         val msg = uiState.infoMessage
@@ -281,6 +325,11 @@ fun LanPokerApp(
             AppScreen.HOME -> {
                 HomeScreen(
                     localIp = uiState.localIp,
+                    selectedGameType = selectedGameType,
+                    onSelectGameType = { type ->
+                        onSelectGameType(type)
+                        viewModel.selectGameType(type)
+                    },
                     onOnlineModeClick = onOpenOnlineMode,
                     onCreateRoomClick = viewModel::openCreateRoom,
                     onJoinRoomClick = viewModel::openJoinBrowser
@@ -294,15 +343,19 @@ fun LanPokerApp(
                     isBusy = uiState.isBusy,
                     errorMessage = uiState.errorMessage,
                     onBack = viewModel::navigateHome,
-                    onCreateRoom = { playerName, roomName, password, chips, timer ->
+                    onCreateRoom = { playerName, roomName, password, chips, timer, gameType, samBetPerCard ->
+                        onSelectGameType(gameType)
                         viewModel.createAndHostRoom(
                             playerName = playerName,
                             roomName = roomName,
                             password = password,
                             startingChips = chips,
-                            turnTimeoutSeconds = timer
+                            turnTimeoutSeconds = timer,
+                            gameType = gameType,
+                            samBetPerCard = samBetPerCard
                         )
-                    }
+                    },
+                    initialGameType = selectedGameType
                 )
             }
 
@@ -344,20 +397,41 @@ fun LanPokerApp(
             AppScreen.TABLE -> {
                 val snap = uiState.snapshot
                 if (snap != null) {
-                    PokerTableScreen(
-                        snapshot = snap,
-                        isHost = uiState.isHost,
-                        unreadChatCount = uiState.unreadChatCount,
-                        latestChatToast = uiState.latestChatToast,
-                        onAction = viewModel::sendAction,
-                        onDealNextHand = viewModel::dealNextHand,
-                        onResetMatch = viewModel::resetMatch,
-                        onRequestOrAddChips = viewModel::requestOrAddChips,
-                        onApproveChipRequest = { id -> viewModel.resolveChipRequest(id, approved = true) },
-                        onRejectChipRequest = { id -> viewModel.resolveChipRequest(id, approved = false) },
-                        onOpenChat = { viewModel.setChatOpen(true) },
-                        onLeaveOrClose = viewModel::leaveOrCloseRoom
-                    )
+                    if (snap.isSamLoc) {
+                        SamLocTableScreen(
+                            snapshot = snap,
+                            isHost = uiState.isHost,
+                            unreadChatCount = uiState.unreadChatCount,
+                            latestChatToast = uiState.latestChatToast,
+                            onAction = { action, amount, cards ->
+                                viewModel.sendAction(action, amount, cards)
+                            },
+                            onDealNextHand = viewModel::dealNextHand,
+                            onResetMatch = viewModel::resetMatch,
+                            onRequestOrAddChips = viewModel::requestOrAddChips,
+                            onApproveChipRequest = { id -> viewModel.resolveChipRequest(id, approved = true) },
+                            onRejectChipRequest = { id -> viewModel.resolveChipRequest(id, approved = false) },
+                            onOpenChat = { viewModel.setChatOpen(true) },
+                            onLeaveOrClose = viewModel::leaveOrCloseRoom
+                        )
+                    } else {
+                        PokerTableScreen(
+                            snapshot = snap,
+                            isHost = uiState.isHost,
+                            unreadChatCount = uiState.unreadChatCount,
+                            latestChatToast = uiState.latestChatToast,
+                            onAction = { action, amount ->
+                                viewModel.sendAction(action, amount)
+                            },
+                            onDealNextHand = viewModel::dealNextHand,
+                            onResetMatch = viewModel::resetMatch,
+                            onRequestOrAddChips = viewModel::requestOrAddChips,
+                            onApproveChipRequest = { id -> viewModel.resolveChipRequest(id, approved = true) },
+                            onRejectChipRequest = { id -> viewModel.resolveChipRequest(id, approved = false) },
+                            onOpenChat = { viewModel.setChatOpen(true) },
+                            onLeaveOrClose = viewModel::leaveOrCloseRoom
+                        )
+                    }
                 }
             }
         }

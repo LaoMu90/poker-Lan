@@ -1,5 +1,6 @@
 package com.example.poker.online
 
+import com.example.poker.model.GameType
 import com.example.poker.model.TableSnapshot
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -16,8 +17,12 @@ data class OnlineRoomListing(
     val passwordRequired: Boolean,
     val locked: Boolean,
     val status: String,
-    val createdAtMs: Long
-)
+    val createdAtMs: Long,
+    val gameType: String = GameType.POKER.name,
+    val samBetPerCard: Int = 50
+) {
+    val resolvedGameType: GameType get() = GameType.fromName(gameType)
+}
 
 data class OnlineRoomDocument(
     val roomId: String,

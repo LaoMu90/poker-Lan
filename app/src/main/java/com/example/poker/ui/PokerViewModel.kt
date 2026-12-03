@@ -7,6 +7,7 @@ import com.example.poker.data.PlayerPrefsStore
 import com.example.poker.model.ChatMessage
 import com.example.poker.model.DiscoveredRoom
 import com.example.poker.model.GameStage
+import com.example.poker.model.GameType
 import com.example.poker.model.PlayerActionType
 import com.example.poker.model.RoomConfig
 import com.example.poker.model.TableSnapshot
@@ -34,6 +35,7 @@ enum class AppScreen {
 
 data class PokerUiState(
     val screen: AppScreen = AppScreen.HOME,
+    val selectedGameType: GameType = GameType.POKER,
     val isHost: Boolean = false,
     val savedPlayerName: String = "",
     val localIp: String = "127.0.0.1",
@@ -89,6 +91,10 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectGameType(gameType: GameType) {
+        _uiState.update { it.copy(selectedGameType = gameType) }
+    }
+
     fun openCreateRoom() {
         roomDiscovery.stopScanning()
         refreshLocalIp()
@@ -120,7 +126,9 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         roomName: String,
         password: String,
         startingChips: Int,
-        turnTimeoutSeconds: Int
+        turnTimeoutSeconds: Int,
+        gameType: GameType = _uiState.value.selectedGameType,
+        samBetPerCard: Int = 50
     ) {
         val cleanName = playerName.trim()
         val cleanRoom = roomName.trim()
@@ -138,7 +146,7 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            _uiState.update { it.copy(isBusy = true, errorMessage = null, selectedGameType = gameType) }
             prefsStore.savePlayerName(cleanName)
             tearDownSessionInternal()
             roomDiscovery.stopScanning()
@@ -147,7 +155,10 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
                 roomName = cleanRoom,
                 password = password.trim(),
                 startingChips = startingChips,
-                turnTimeoutSeconds = turnTimeoutSeconds.coerceIn(10, 90)
+                turnTimeoutSeconds = turnTimeoutSeconds.coerceIn(10, 90),
+                maxPlayers = gameType.maxPlayersDefault,
+                gameType = gameType,
+                samBetPerCard = samBetPerCard.coerceIn(1, 100_000)
             )
             val server = PokerLanServer(config = config, hostDisplayName = cleanName)
             val startResult = server.start()
@@ -259,18 +270,22 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendAction(action: PlayerActionType, raiseToAmount: Int? = null) {
+    fun sendAction(
+        action: PlayerActionType,
+        raiseToAmount: Int? = null,
+        cardCodes: List<String> = emptyList()
+    ) {
         val server = lanServer
         val client = lanClient
         if (server != null) {
             viewModelScope.launch {
-                val err = server.hostAction(action, raiseToAmount)
+                val err = server.hostAction(action, raiseToAmount, cardCodes)
                 if (err != null) {
                     _uiState.update { it.copy(errorMessage = err) }
                 }
             }
         } else if (client != null) {
-            client.sendAction(action, raiseToAmount)
+            client.sendAction(action, raiseToAmount, cardCodes)
         }
     }
 

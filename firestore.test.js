@@ -28,6 +28,8 @@ function validRoomPayload(overrides = {}) {
     hostUid: HOST_UID,
     hostName: "Minh Host",
     roomName: "Bàn Cafe Sáng",
+    gameType: "POKER",
+    samBetPerCard: 50,
     passwordRequired: false,
     passwordHash: "",
     locked: false,
@@ -47,6 +49,11 @@ function validRoomPayload(overrides = {}) {
     communityCards: [],
     activePlayerId: "",
     turnRemainingSeconds: 25,
+    samLastPlayPlayerId: "",
+    samLastPlayPlayerName: "",
+    samLastPlayLabel: "",
+    samBaoSamPlayerId: "",
+    samCanBaoSam: false,
     winnerIds: [],
     handWinners: [],
     winningSummary: "",
@@ -73,6 +80,8 @@ function validRoomPayload(overrides = {}) {
         lastActionLabel: "",
         winningHandLabel: "",
         wonAmount: 0,
+        cardCount: 0,
+        hasPassed: false,
       },
     ],
     createdAt: now,
@@ -410,5 +419,80 @@ describe("Cafe Poker Firestore Security Rules", () => {
 
     // Charlie cannot read Bob's message
     await assertFails(msgRef(charlieDb, "msg_bob_1").get());
+  });
+
+  it("supports SAM_LOC rooms, SAM_PLAYING stage, 10-card private hands, and rejects >10 cards", async () => {
+    const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+    const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+    const samRoomId = "SAM999";
+
+    await assertSucceeds(
+      hostDb.collection("online_rooms").doc(samRoomId).set(
+        validRoomPayload({
+          gameType: "SAM_LOC",
+          samBetPerCard: 100,
+          smallBlind: 100,
+          bigBlind: 200,
+          maxPlayers: 5,
+        })
+      )
+    );
+
+    // Host locks and moves to SAM_PLAYING with Bob as member
+    await assertSucceeds(
+      hostDb.collection("online_rooms").doc(samRoomId).update({
+        memberUids: [HOST_UID, BOB_UID],
+        playerCount: 2,
+        locked: true,
+        status: "PLAYING",
+        stage: "SAM_PLAYING",
+        handNumber: 1,
+        communityCards: ["3S", "4H", "5D"],
+        samLastPlayPlayerId: HOST_UID,
+        samLastPlayPlayerName: "Minh Host",
+        samLastPlayLabel: "Sảnh 3 lá (3–5)",
+        samCanBaoSam: false,
+        updatedAt: pastDate(500),
+      })
+    );
+
+    // Host writes 10-card private hand for Bob
+    const bobHandRef = (db) =>
+      db.collection("online_rooms").doc(samRoomId).collection("private_hands").doc(BOB_UID);
+
+    await assertSucceeds(
+      bobHandRef(hostDb).set({
+        roomId: samRoomId,
+        hostUid: HOST_UID,
+        playerUid: BOB_UID,
+        handNumber: 1,
+        cards: ["3C", "4D", "5H", "6S", "7C", "8D", "9H", "TS", "JC", "2H"],
+        updatedAt: pastDate(400),
+      })
+    );
+
+    // Reject 11 cards in private hand
+    await assertFails(
+      bobHandRef(hostDb).set({
+        roomId: samRoomId,
+        hostUid: HOST_UID,
+        playerUid: BOB_UID,
+        handNumber: 1,
+        cards: ["3C", "4D", "5H", "6S", "7C", "8D", "9H", "TS", "JC", "QD", "2H"],
+        updatedAt: pastDate(300),
+      })
+    );
+
+    // Bob submits SAM_PLAY command with comma-separated card codes in note
+    await assertSucceeds(
+      bobDb.collection("online_rooms").doc(samRoomId).collection("commands").doc("cmd_sam_play").set(
+        validCommandPayload({
+          roomId: samRoomId,
+          commandType: "ACTION",
+          actionName: "SAM_PLAY",
+          note: "4D,5H,6S",
+        })
+      )
+    );
   });
 });

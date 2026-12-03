@@ -778,3 +778,74 @@ input {
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.04);
 }
+
+/* Game Selector & Sâm Lốc Styles */
+.game-choice-card {
+  width: 100%;
+  text-align: left;
+  background: var(--surface);
+  border: 1.5px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 13px 14px;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.game-choice-card.selected-gold {
+  border-color: var(--gold);
+  background: linear-gradient(160deg, rgba(226, 180, 84, 0.2), var(--surface));
+}
+
+.game-choice-card.selected-mint {
+  border-color: var(--mint);
+  background: linear-gradient(160deg, rgba(60, 209, 158, 0.2), var(--surface));
+}
+
+.sam-hand-fan {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow-x: auto;
+  padding: 22px 10px 6px;
+  gap: 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sam-card-btn {
+  position: relative;
+  background: none;
+  border: none;
+  padding: 0;
+  margin-left: -14px;
+  cursor: pointer;
+  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+  flex-shrink: 0;
+}
+
+.sam-card-btn:first-child {
+  margin-left: 0;
+}
+
+.sam-card-btn.lifted {
+  transform: translateY(-16px);
+  z-index: 5;
+}
+
+.sam-card-btn.lifted .playing-card {
+  border: 2px solid var(--gold);
+  box-shadow: 0 10px 20px rgba(226, 180, 84, 0.35);
+}
+
+.sam-combo-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  min-height: 76px;
+  align-items: center;
+}
+

@@ -87,26 +87,38 @@ fun CreateRoomScreen(
         roomName: String,
         password: String,
         startingChips: Int,
-        turnTimeoutSeconds: Int
+        turnTimeoutSeconds: Int,
+        gameType: com.example.poker.model.GameType,
+        samBetPerCard: Int
     ) -> Unit,
-    isOnlineMode: Boolean = false
+    isOnlineMode: Boolean = false,
+    initialGameType: com.example.poker.model.GameType = com.example.poker.model.GameType.POKER
 ) {
     BackHandler(onBack = onBack)
 
+    var selectedGameType by rememberSaveable { mutableStateOf(initialGameType) }
     var playerName by rememberSaveable(initialPlayerName) {
         mutableStateOf(initialPlayerName.ifBlank { "Chủ Bàn" })
     }
-    var roomName by rememberSaveable { mutableStateOf("Cafe Poker #1") }
+    var roomName by rememberSaveable {
+        mutableStateOf(
+            if (initialGameType == com.example.poker.model.GameType.SAM_LOC) "Sâm Lốc #1" else "Cafe Poker #1"
+        )
+    }
     var password by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var chipsText by rememberSaveable { mutableStateOf("2000") }
+    var samBetText by rememberSaveable { mutableStateOf("50") }
     var turnTimerSec by rememberSaveable { mutableIntStateOf(30) }
 
+    val isSam = selectedGameType == com.example.poker.model.GameType.SAM_LOC
     val parsedChips = chipsText.toIntOrNull()?.coerceIn(100, 1_000_000) ?: 2000
+    val parsedSamBet = samBetText.toIntOrNull()?.coerceIn(1, 100_000) ?: 50
     val sb = (parsedChips / 100).coerceAtLeast(5)
     val bb = sb * 2
 
-    val chipPresets = listOf(1000, 2000, 5000, 10000)
+    val chipPresets = listOf(1000, 2000, 5000, 10000, 50000)
+    val samBetPresets = listOf(10, 20, 50, 100, 200, 500)
     val timerPresets = listOf(15, 20, 30, 45, 60)
 
     Scaffold(
@@ -115,7 +127,11 @@ fun CreateRoomScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = if (isOnlineMode) "Tạo phòng Online" else stringResource(R.string.title_create_room),
+                        text = if (isOnlineMode) {
+                            if (isSam) "Tạo phòng Sâm Lốc Online" else "Tạo phòng Poker Online"
+                        } else {
+                            if (isSam) "Tạo phòng Sâm Lốc LAN" else stringResource(R.string.title_create_room)
+                        },
                         style = MaterialTheme.typography.titleLarge
                     )
                 },
@@ -157,7 +173,9 @@ fun CreateRoomScreen(
                                 roomName,
                                 password,
                                 parsedChips,
-                                turnTimerSec
+                                turnTimerSec,
+                                selectedGameType,
+                                parsedSamBet
                             )
                         },
                         enabled = !isBusy && playerName.isNotBlank() && roomName.isNotBlank(),
@@ -186,7 +204,11 @@ fun CreateRoomScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isOnlineMode) "Mở phòng Online" else "Mở phòng làm Server",
+                                text = if (isOnlineMode) {
+                                    if (isSam) "Mở phòng Sâm Lốc Online" else "Mở phòng Poker Online"
+                                } else {
+                                    if (isSam) "Mở bàn Sâm Lốc LAN" else "Mở phòng làm Server"
+                                },
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -253,6 +275,75 @@ fun CreateRoomScreen(
                                     fontFamily = MonoChipFamily,
                                     color = MintTeal
                                 )
+                            )
+                        }
+                    }
+                }
+
+                // Game Type Selector (Poker vs Sâm Lốc)
+                Surface(
+                    color = ObsidianSurface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Chọn trò chơi",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilterChip(
+                                selected = !isSam,
+                                onClick = {
+                                    selectedGameType = com.example.poker.model.GameType.POKER
+                                    if (roomName.isBlank() || roomName == "Sâm Lốc #1") {
+                                        roomName = "Cafe Poker #1"
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = "♠ Poker (2–8 người)",
+                                        fontWeight = if (!isSam) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = BrassGold.copy(alpha = 0.22f),
+                                    selectedLabelColor = BrassGold
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("create_game_type_poker")
+                            )
+                            FilterChip(
+                                selected = isSam,
+                                onClick = {
+                                    selectedGameType = com.example.poker.model.GameType.SAM_LOC
+                                    if (roomName.isBlank() || roomName == "Cafe Poker #1") {
+                                        roomName = "Sâm Lốc #1"
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = "♦ Sâm Lốc (2–5 người)",
+                                        fontWeight = if (isSam) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MintTeal.copy(alpha = 0.22f),
+                                    selectedLabelColor = MintTeal
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("create_game_type_sam")
                             )
                         }
                     }
@@ -355,7 +446,7 @@ fun CreateRoomScreen(
                                 )
                             }
                             Text(
-                                text = "SB $sb / BB $bb",
+                                text = if (isSam) "Duyệt nạp chip bất cứ lúc nào" else "SB $sb / BB $bb",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = MonoChipFamily,
                                     color = MintTeal
@@ -400,6 +491,97 @@ fun CreateRoomScreen(
                                 .fillMaxWidth()
                                 .testTag("create_starting_chips_input")
                         )
+                    }
+                }
+
+                // Sâm Lốc Bet Per Card Section (only shown for Sâm Lốc)
+                if (isSam) {
+                    Surface(
+                        color = ObsidianSurface,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MintTeal.copy(alpha = 0.55f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Toll,
+                                        contentDescription = null,
+                                        tint = MintTeal,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Mức cược mỗi lá (Sâm Lốc)",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                }
+                                Text(
+                                    text = "%,d / lá".format(parsedSamBet),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = MonoChipFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MintTeal
+                                    )
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                samBetPresets.forEach { preset ->
+                                    FilterChip(
+                                        selected = parsedSamBet == preset,
+                                        onClick = { samBetText = preset.toString() },
+                                        label = {
+                                            Text(
+                                                text = "%,d".format(preset),
+                                                fontFamily = MonoChipFamily
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MintTeal.copy(alpha = 0.22f),
+                                            selectedLabelColor = MintTeal
+                                        )
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = samBetText,
+                                onValueChange = { input ->
+                                    samBetText = input.filter { it.isDigit() }.take(6)
+                                },
+                                label = { Text("Hoặc nhập mức cược mỗi lá tùy chỉnh") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_sam_bet_input")
+                            )
+
+                            Text(
+                                text = "Thối 2/Tứ quý: +%,d • Chặt 2: %,d (x10) • Cóng: %,d (x15) • Báo Sâm: %,d (x20)".format(
+                                    parsedSamBet * 10,
+                                    parsedSamBet * 10,
+                                    parsedSamBet * 15,
+                                    parsedSamBet * 20
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -472,7 +654,11 @@ fun CreateRoomScreen(
                         )
 
                         Text(
-                            text = "Nếu người chơi hết thời gian suy nghĩ, hệ thống sẽ tự động Xem bài hoặc Bỏ bài.",
+                            text = if (isSam) {
+                                "Nếu người chơi hết thời gian suy nghĩ, hệ thống sẽ tự động Bỏ lượt hoặc đánh lá nhỏ nhất khi mở vòng mới."
+                            } else {
+                                "Nếu người chơi hết thời gian suy nghĩ, hệ thống sẽ tự động Xem bài hoặc Bỏ bài."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

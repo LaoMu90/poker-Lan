@@ -30,10 +30,10 @@ data class ChipDecisionResult(
 )
 
 class PokerGameEngine(
-    val roomId: String,
-    val config: RoomConfig,
+    override val roomId: String,
+    override val config: RoomConfig,
     private val random: Random = SecureRandom().asKotlinRandom()
-) {
+) : CardGameEngine {
     private data class InternalPlayer(
         val id: String,
         val name: String,
@@ -57,13 +57,13 @@ class PokerGameEngine(
     private val deck = mutableListOf<Card>()
     private val communityCards = mutableListOf<Card>()
 
-    var isLocked: Boolean = false
+    override var isLocked: Boolean = false
         private set
 
-    var stage: GameStage = GameStage.LOBBY
+    override var stage: GameStage = GameStage.LOBBY
         private set
 
-    var handNumber: Int = 0
+    override var handNumber: Int = 0
         private set
 
     private var dealerPlayerId: String? = null
@@ -80,25 +80,27 @@ class PokerGameEngine(
     private var lastEventBanner: String = "Đang chờ người chơi tham gia..."
     private val pendingChipRequests = mutableListOf<ChipRequest>()
 
-    fun playerCount(): Int = players.size
+    override fun playerCount(): Int = players.size
 
-    fun hasPlayer(playerId: String): Boolean = players.any { it.id == playerId }
+    override fun hasPlayer(playerId: String): Boolean = players.any { it.id == playerId }
 
-    fun getPlayerName(playerId: String): String? = players.firstOrNull { it.id == playerId }?.name
+    override fun getPlayerName(playerId: String): String? = players.firstOrNull { it.id == playerId }?.name
 
-    fun isPlayerHost(playerId: String): Boolean = players.firstOrNull { it.id == playerId }?.isHost == true
+    override fun isPlayerHost(playerId: String): Boolean = players.firstOrNull { it.id == playerId }?.isHost == true
 
-    fun getMemberIds(): List<String> = players.map { it.id }
+    override fun getMemberIds(): List<String> = players.map { it.id }
 
-    fun getPlayerHoleCardCodes(playerId: String): List<String> =
+    override fun getPlayerHoleCardCodes(playerId: String): List<String> =
         players.firstOrNull { it.id == playerId }?.holeCards?.map { it.wireCode } ?: emptyList()
 
-    fun buildPublicSnapshot(hostIp: String, hostPort: Int): TableSnapshot =
+    override fun buildPublicSnapshot(hostIp: String, hostPort: Int): TableSnapshot =
         buildSnapshotForPlayer(viewerId = "", hostIp = hostIp, hostPort = hostPort)
 
-    fun canJoin(): Boolean = !isLocked && stage == GameStage.LOBBY && players.size < config.maxPlayers
+    override fun canJoin(): Boolean = !isLocked && stage == GameStage.LOBBY && players.size < config.maxPlayers
 
-    fun addPlayer(id: String, rawName: String, isHost: Boolean): EngineActionResult {
+    override fun isActivePlayStage(): Boolean = isBettingStage()
+
+    override fun addPlayer(id: String, rawName: String, isHost: Boolean): EngineActionResult {
         if (isLocked || stage != GameStage.LOBBY) {
             return EngineActionResult(
                 accepted = false,
@@ -137,7 +139,7 @@ class PokerGameEngine(
         )
     }
 
-    fun removeOrDisconnectPlayer(playerId: String): EngineActionResult {
+    override fun removeOrDisconnectPlayer(playerId: String): EngineActionResult {
         val player = players.firstOrNull { it.id == playerId }
             ?: return EngineActionResult(accepted = false)
 
@@ -168,7 +170,7 @@ class PokerGameEngine(
         )
     }
 
-    fun startGame(): EngineActionResult {
+    override fun startGame(): EngineActionResult {
         if (stage != GameStage.LOBBY) {
             return EngineActionResult(accepted = false, errorMessage = "Ván đấu đã bắt đầu.")
         }
@@ -186,7 +188,7 @@ class PokerGameEngine(
         )
     }
 
-    fun dealNextHand(): EngineActionResult {
+    override fun dealNextHand(): EngineActionResult {
         if (stage != GameStage.SHOWDOWN && stage != GameStage.MATCH_OVER) {
             return EngineActionResult(accepted = false, errorMessage = "Chưa thể chia ván mới lúc này.")
         }
@@ -202,7 +204,7 @@ class PokerGameEngine(
         return startNewHandInternal()
     }
 
-    fun submitChipRequest(playerId: String, amount: Int, note: String = ""): EngineActionResult {
+    override fun submitChipRequest(playerId: String, amount: Int, note: String): EngineActionResult {
         val player = players.firstOrNull { it.id == playerId }
             ?: return EngineActionResult(accepted = false, errorMessage = "Không tìm thấy người chơi.")
         if (amount < 10 || amount > 1_000_000) {
@@ -230,7 +232,7 @@ class PokerGameEngine(
         )
     }
 
-    fun resolveChipRequest(requestId: String, approved: Boolean): ChipDecisionResult {
+    override fun resolveChipRequest(requestId: String, approved: Boolean): ChipDecisionResult {
         val idx = pendingChipRequests.indexOfFirst { it.id == requestId }
         if (idx < 0) {
             return ChipDecisionResult(accepted = false, errorMessage = "Yêu cầu thêm chip không còn tồn tại.")
@@ -266,7 +268,7 @@ class PokerGameEngine(
         }
     }
 
-    fun hostAddChipsDirect(hostPlayerId: String, amount: Int): EngineActionResult {
+    override fun hostAddChipsDirect(hostPlayerId: String, amount: Int): EngineActionResult {
         val host = players.firstOrNull { it.id == hostPlayerId && it.isHost }
             ?: return EngineActionResult(accepted = false, errorMessage = "Chỉ chủ phòng mới có quyền này.")
         if (amount < 10 || amount > 1_000_000) {
@@ -284,7 +286,7 @@ class PokerGameEngine(
         return EngineActionResult(accepted = true, systemAnnouncement = msg)
     }
 
-    fun resetMatch(): EngineActionResult {
+    override fun resetMatch(): EngineActionResult {
         if (stage != GameStage.MATCH_OVER) {
             return EngineActionResult(accepted = false, errorMessage = "Trận đấu chưa kết thúc.")
         }
@@ -420,11 +422,12 @@ class PokerGameEngine(
         }
     }
 
-    fun applyAction(
+    override fun applyAction(
         playerId: String,
         action: PlayerActionType,
-        raiseToAmount: Int? = null,
-        forceDisconnected: Boolean = false
+        raiseToAmount: Int?,
+        cardCodes: List<String>,
+        forceDisconnected: Boolean
     ): EngineActionResult {
         if (!isBettingStage()) {
             return EngineActionResult(accepted = false, errorMessage = "Hiện không trong lượt đặt cược.")
@@ -544,13 +547,17 @@ class PokerGameEngine(
                 player.lastActionLabel = "All-in ${player.currentBet}"
                 lastEventBanner = "${player.name} tất tay ${player.currentBet} chip!"
             }
+
+            else -> {
+                return EngineActionResult(accepted = false, errorMessage = "Hành động không hợp lệ cho Poker.")
+            }
         }
 
         val announcement = advanceStateAfterAction()
         return EngineActionResult(accepted = true, systemAnnouncement = announcement)
     }
 
-    fun onTimerTick(): EngineActionResult? {
+    override fun onTimerTick(): EngineActionResult? {
         if (!isBettingStage() || activePlayerId == null) return null
         if (turnRemainingSeconds > 1) {
             turnRemainingSeconds--
@@ -832,7 +839,7 @@ class PokerGameEngine(
         return after + beforeOrAt
     }
 
-    fun buildSnapshotForPlayer(viewerId: String, hostIp: String, hostPort: Int): TableSnapshot {
+    override fun buildSnapshotForPlayer(viewerId: String, hostIp: String, hostPort: Int): TableSnapshot {
         val revealNonFolded = stage == GameStage.SHOWDOWN || stage == GameStage.MATCH_OVER
         val nonFoldedCount = players.count { !it.isFolded && !it.isEliminated }
         val shouldRevealShowdownCards = revealNonFolded && nonFoldedCount > 1
@@ -858,7 +865,9 @@ class PokerGameEngine(
                 visibleCards = if (canSeeCards) p.holeCards.map { it.wireCode } else emptyList(),
                 lastActionLabel = p.lastActionLabel,
                 winningHandLabel = if (revealNonFolded) p.winningHandLabel else "",
-                wonAmount = if (revealNonFolded) p.wonAmount else 0
+                wonAmount = if (revealNonFolded) p.wonAmount else 0,
+                cardCount = p.holeCards.size,
+                hasPassed = p.isFolded
             )
         }
 

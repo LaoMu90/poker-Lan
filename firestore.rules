@@ -30,11 +30,14 @@ service cloud.firestore {
 
     function roomAllowedKeys() {
       return [
-        'hostUid', 'hostName', 'roomName', 'passwordRequired', 'passwordHash',
+        'hostUid', 'hostName', 'roomName', 'gameType', 'samBetPerCard',
+        'passwordRequired', 'passwordHash',
         'locked', 'status', 'startingChips', 'smallBlind', 'bigBlind',
         'turnTimeoutSeconds', 'maxPlayers', 'playerCount', 'memberUids',
         'stage', 'handNumber', 'pot', 'currentBet', 'minRaiseIncrement',
         'communityCards', 'activePlayerId', 'turnRemainingSeconds',
+        'samLastPlayPlayerId', 'samLastPlayPlayerName', 'samLastPlayLabel',
+        'samBaoSamPlayerId', 'samCanBaoSam',
         'winnerIds', 'handWinners', 'winningSummary', 'lastEventBanner',
         'pendingChipRequests', 'players', 'createdAt', 'updatedAt'
       ];
@@ -44,6 +47,8 @@ service cloud.firestore {
       return data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
              data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 30 &&
              data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 40 &&
+             data.gameType in ['POKER', 'SAM_LOC'] &&
+             data.samBetPerCard is int && data.samBetPerCard >= 1 && data.samBetPerCard <= 100000 &&
              data.passwordRequired is bool &&
              data.passwordHash is string && data.passwordHash.size() <= 64 &&
              data.locked is bool &&
@@ -55,15 +60,20 @@ service cloud.firestore {
              data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 8 &&
              data.playerCount is int && data.playerCount >= 0 && data.playerCount <= 8 &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 8 && data.memberUids[0] is string &&
-             data.stage in ['LOBBY', 'PREFLOP', 'FLOP', 'TURN', 'RIVER', 'SHOWDOWN', 'MATCH_OVER'] &&
+             data.stage in ['LOBBY', 'PREFLOP', 'FLOP', 'TURN', 'RIVER', 'SAM_PLAYING', 'SHOWDOWN', 'MATCH_OVER'] &&
              data.handNumber is int && data.handNumber >= 0 &&
              data.pot is int && data.pot >= 0 &&
              data.currentBet is int && data.currentBet >= 0 &&
              data.minRaiseIncrement is int && data.minRaiseIncrement >= 0 &&
-             data.communityCards is list && data.communityCards.size() <= 5 &&
+             data.communityCards is list && data.communityCards.size() <= 10 &&
                (data.communityCards.size() == 0 || data.communityCards[0] is string) &&
              data.activePlayerId is string && data.activePlayerId.size() <= 128 &&
              data.turnRemainingSeconds is int && data.turnRemainingSeconds >= 0 && data.turnRemainingSeconds <= 90 &&
+             data.samLastPlayPlayerId is string && data.samLastPlayPlayerId.size() <= 128 &&
+             data.samLastPlayPlayerName is string && data.samLastPlayPlayerName.size() <= 30 &&
+             data.samLastPlayLabel is string && data.samLastPlayLabel.size() <= 60 &&
+             data.samBaoSamPlayerId is string && data.samBaoSamPlayerId.size() <= 128 &&
+             data.samCanBaoSam is bool &&
              data.winnerIds is list && data.winnerIds.size() <= 8 &&
                (data.winnerIds.size() == 0 || data.winnerIds[0] is string) &&
              data.handWinners is list && data.handWinners.size() <= 8 &&
@@ -83,7 +93,7 @@ service cloud.firestore {
              data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
              data.playerUid is string && data.playerUid == playerUid &&
              data.handNumber is int && data.handNumber >= 0 &&
-             data.cards is list && data.cards.size() <= 2 &&
+             data.cards is list && data.cards.size() <= 10 &&
                (data.cards.size() == 0 || data.cards[0] is string) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -160,6 +170,8 @@ service cloud.firestore {
                          'locked', 'status', 'playerCount', 'memberUids',
                          'stage', 'handNumber', 'pot', 'currentBet', 'minRaiseIncrement',
                          'communityCards', 'activePlayerId', 'turnRemainingSeconds',
+                         'samLastPlayPlayerId', 'samLastPlayPlayerName', 'samLastPlayLabel',
+                         'samBaoSamPlayerId', 'samCanBaoSam',
                          'winnerIds', 'handWinners', 'winningSummary', 'lastEventBanner',
                          'pendingChipRequests', 'players', 'updatedAt'
                        ]);

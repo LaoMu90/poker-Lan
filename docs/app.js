@@ -1,8 +1,9 @@
 import { PokerGameEngine, STAGE_LABELS, formatChips, parseCardCode } from "./engine.js";
+import { SamLocGameEngine, evaluateSamCombo, canBeatSamCombo, sortSamCardCodes } from "./sam-engine.js";
 import { OnlineFirebaseService, generateRoomCode, sha256Hex } from "./firestore-sync.js";
 
 const PLAYER_NAME_KEY = "cafe_poker_web_player_name_v1";
-const QUICK_CHATS = ["Chơi đẹp!", "All-in thôi!", "Đợi mình nghĩ xíu", "May quá!", "Ván tiếp nào!"];
+const QUICK_CHATS = ["Chơi đẹp!", "All-in thôi!", "Chặt Heo luôn!", "Đợi mình nghĩ xíu", "Báo Sâm nè!", "Ván tiếp nào!"];
 
 function esc(str) {
   return String(str ?? "")
@@ -24,9 +25,10 @@ class CafePokerWebApp {
     this.state = {
       authReady: false,
       user: null,
-      screen: "AUTH",
+      screen: "AUTH", // AUTH | HUB | CREATE | LOBBY | TABLE
       savedPlayerName: localStorage.getItem(PLAYER_NAME_KEY) || "",
       inviteRoomCode,
+      hubGameFilter: "ALL", // ALL | POKER | SAM_LOC
       openRooms: [],
       isLoadingRooms: true,
       isBusy: false,
@@ -38,17 +40,21 @@ class CafePokerWebApp {
       chatToast: null,
       errorMessage: null,
       toastMessage: null,
-      modal: null,
+      modal: null, // { type: 'join_code' | 'join_room' | 'chip_req', data?: ... }
       raiseSliderValue: 0,
+      samSelectedCards: new Set(),
       createForm: {
+        gameType: "POKER", // POKER | SAM_LOC
         playerName: localStorage.getItem(PLAYER_NAME_KEY) || "",
         roomName: "Cafe Poker Online",
         password: "",
         startingChips: 2000,
+        samBetPerCard: 50,
         turnTimeoutSeconds: 30
       }
     };
 
+    // Host/Client runtime state
     this.hostEngine = null;
     this.hostPasswordHash = "";
     this.activeRoomId = null;
@@ -173,11 +179,15 @@ class CafePokerWebApp {
     await this.service.signOutUser();
   }
 
+  // --- Host Room Creation ---
   async createOnlineRoom() {
     const f = this.state.createForm;
+    const isSam = f.gameType === "SAM_LOC";
     const cleanName = String(f.playerName || "").trim().slice(0, 20) || this.state.savedPlayerName || "Chủ Bàn";
-    const cleanRoom = String(f.roomName || "").trim().slice(0, 28) || "Cafe Poker Online";
+    const cleanRoom =
+      String(f.roomName || "").trim().slice(0, 28) || (isSam ? "Sâm Lốc Online" : "Cafe Poker Online");
     const safeChips = Math.max(100, Math.min(1000000, Math.floor(Number(f.startingChips) || 2000)));
+    const safeSamBet = Math.max(1, Math.min(100000, Math.floor(Number(f.samBetPerCard) || 50)));
     const safeTimer = Math.max(10, Math.min(90, Math.floor(Number(f.turnTimeoutSeconds) || 30)));
     const password = String(f.password || "").trim();
 
@@ -194,13 +204,22 @@ class CafePokerWebApp {
       const roomCode = generateRoomCode(6);
       const pwdHash = await sha256Hex(password);
 
-      const engine = new PokerGameEngine(roomCode, {
-        roomName: cleanRoom,
-        password,
-        startingChips: safeChips,
-        turnTimeoutSeconds: safeTimer,
-        maxPlayers: 8
-      });
+      const engine = isSam
+        ? new SamLocGameEngine(roomCode, {
+            roomName: cleanRoom,
+            password,
+            startingChips: safeChips,
+            samBetPerCard: safeSamBet,
+            turnTimeoutSeconds: safeTimer,
+            maxPlayers: 5
+          })
+        : new PokerGameEngine(roomCode, {
+            roomName: cleanRoom,
+            password,
+            startingChips: safeChips,
+            turnTimeoutSeconds: safeTimer,
+            maxPlayers: 8
+          });
       engine.addPlayer(uid, cleanName, true);
 
       const publicSnap = engine.buildPublicSnapshot();
@@ -222,6 +241,7 @@ class CafePokerWebApp {
       this.currentMemberUids = members;
       this.lastSyncedHandNumber = 0;
       this.processedCmdIds.clear();
+      this.state.samSelectedCards = new Set();
 
       this.state.isHost = true;
       this.state.isBusy = false;
@@ -233,7 +253,10 @@ class CafePokerWebApp {
       this.startHostCommandListener(roomCode);
       this.startMessagesListener(roomCode);
       this.startHostTimerLoop(roomCode);
-      this.postSystemMessage(roomCode, `${cleanName} đã tạo phòng Online (${roomCode}).`);
+      this.postSystemMessage(
+        roomCode,
+        `${cleanName} đã tạo phòng ${isSam ? `Sâm Lốc (${formatChips(safeSamBet)}/lá)` : "Poker"} Online (${roomCode}).`
+      );
       this.showToast(`Đã tạo phòng Online! Mã phòng: ${roomCode}`);
     } catch (err) {
       this.state.isBusy = false;
@@ -242,6 +265,7 @@ class CafePokerWebApp {
     }
   }
 
+  // --- Client Room Join ---
   async joinOnlineRoom(rawCode, playerName, password) {
     const roomCode = String(rawCode || "").trim().toUpperCase();
     const cleanName = String(playerName || "").trim().slice(0, 20) || this.state.savedPlayerName || "Người chơi";
@@ -261,8 +285,12 @@ class CafePokerWebApp {
 
     try {
       const roomDoc = await this.service.getRoom(roomCode);
-      if (!roomDoc) throw new Error(`Không tìm thấy phòng với mã "${roomCode}".`);
-      if (roomDoc.status === "CLOSED") throw new Error("Phòng này đã đóng.");
+      if (!roomDoc) {
+        throw new Error(`Không tìm thấy phòng với mã "${roomCode}".`);
+      }
+      if (roomDoc.status === "CLOSED") {
+        throw new Error("Phòng này đã đóng.");
+      }
       if (roomDoc.snapshot.isLocked || roomDoc.status !== "OPEN") {
         throw new Error("Phòng đã khóa vì ván đấu đang diễn ra.");
       }
@@ -286,8 +314,12 @@ class CafePokerWebApp {
       });
 
       const resolved = await this.service.waitForCommandResolution(roomCode, cmdId, 12000);
-      if (!resolved) throw new Error("Chủ phòng không phản hồi. Hãy thử lại hoặc chọn phòng khác.");
-      if (resolved.status !== "ACCEPTED") throw new Error(resolved.responseMessage || "Không thể vào phòng.");
+      if (!resolved) {
+        throw new Error("Chủ phòng không phản hồi. Hãy thử lại hoặc chọn phòng khác.");
+      }
+      if (resolved.status !== "ACCEPTED") {
+        throw new Error(resolved.responseMessage || "Không thể vào phòng.");
+      }
 
       const uid = this.service.requireUid();
       this.activeRoomId = roomCode;
@@ -308,6 +340,7 @@ class CafePokerWebApp {
     }
   }
 
+  // --- Host Listeners & Engine Sync ---
   enqueueHostOp(fn) {
     this.hostSyncQueue = this.hostSyncQueue.then(fn).catch((err) => {
       this.state.errorMessage = err?.message || "Lỗi đồng bộ phòng.";
@@ -361,11 +394,17 @@ class CafePokerWebApp {
       }
     } else if (cmd.commandType === "ACTION") {
       const prevHand = engine.handNumber;
-      const res = engine.applyAction(cmd.senderUid, cmd.actionName, cmd.amount > 0 ? cmd.amount : null);
+      const cardCodes = cmd.note
+        ? String(cmd.note)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      const res = engine.applyAction(cmd.senderUid, cmd.actionName, cmd.amount > 0 ? cmd.amount : null, cardCodes);
       accepted = res.accepted;
       responseMsg = res.accepted ? "OK" : res.errorMessage || "Không thể thực hiện.";
       announcement = res.systemAnnouncement;
-      forcePrivateSync = engine.handNumber !== prevHand;
+      forcePrivateSync = engine.handNumber !== prevHand || cmd.actionName === "SAM_PLAY";
     } else if (cmd.commandType === "CHIP_REQ") {
       const res = engine.submitChipRequest(cmd.senderUid, cmd.amount, cmd.note);
       accepted = res.accepted;
@@ -381,10 +420,16 @@ class CafePokerWebApp {
       responseMsg = "Lệnh không hỗ trợ.";
     }
 
-    if (accepted) await this.syncHostState(roomId, forcePrivateSync);
+    if (accepted) {
+      await this.syncHostState(roomId, forcePrivateSync);
+    }
     await this.service.resolveCommand(roomId, cmd.id, accepted, responseMsg);
-    if (syncMembers) await this.service.syncExistingMessagesMembers(roomId, this.currentMemberUids);
-    if (announcement) await this.postSystemMessage(roomId, announcement);
+    if (syncMembers) {
+      await this.service.syncExistingMessagesMembers(roomId, this.currentMemberUids);
+    }
+    if (announcement) {
+      await this.postSystemMessage(roomId, announcement);
+    }
   }
 
   startHostTimerLoop(roomId) {
@@ -392,11 +437,11 @@ class CafePokerWebApp {
     let ticks = 0;
     this.hostTimerInterval = setInterval(() => {
       if (!this.hostEngine || !this.activeRoomId) return;
-      const st = this.hostEngine.stage;
-      if (st !== "PREFLOP" && st !== "FLOP" && st !== "TURN" && st !== "RIVER") return;
+      if (!this.hostEngine.isActivePlayStage()) return;
 
       this.enqueueHostOp(async () => {
         if (!this.hostEngine) return;
+        const isSam = this.hostEngine.config?.gameType === "SAM_LOC";
         const res = this.hostEngine.onTimerTick();
         const uid = this.service.currentUser?.uid || "";
         const view = this.hostEngine.buildSnapshotForPlayer(uid);
@@ -408,7 +453,7 @@ class CafePokerWebApp {
         const urgent = view.turnRemainingSeconds <= 5;
         if (res) {
           ticks = 0;
-          await this.syncHostState(roomId, false);
+          await this.syncHostState(roomId, isSam);
           if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
         } else if (urgent || ticks >= 3) {
           ticks = 0;
@@ -446,6 +491,7 @@ class CafePokerWebApp {
     this.render();
   }
 
+  // --- Client Listeners ---
   startClientSyncListeners(roomId) {
     this.unsubRoom?.();
     this.unsubPrivateHand?.();
@@ -469,13 +515,13 @@ class CafePokerWebApp {
       this.currentMemberUids = roomDoc.memberUids;
       const priv = this.latestClientPrivateHand;
 
+      const isSamPlaying = roomDoc.snapshot.gameType === "SAM_LOC" && roomDoc.snapshot.stage === "SAM_PLAYING";
       const mergedPlayers = roomDoc.snapshot.players.map((p) => {
         if (
           p.id === uid &&
-          p.visibleCards.length === 0 &&
           priv &&
           priv.handNumber === roomDoc.snapshot.handNumber &&
-          priv.cards.length > 0
+          (isSamPlaying || (p.visibleCards.length === 0 && priv.cards.length > 0))
         ) {
           return { ...p, visibleCards: priv.cards };
         }
@@ -483,6 +529,7 @@ class CafePokerWebApp {
       });
 
       const merged = { ...roomDoc.snapshot, players: mergedPlayers, selfPlayerId: uid };
+      this._pruneSamSelection(merged);
       this.state.snapshot = merged;
       this.state.screen = merged.stage === "LOBBY" ? "LOBBY" : "TABLE";
       this._syncDefaultRaiseSlider(merged);
@@ -558,6 +605,7 @@ class CafePokerWebApp {
     }
   }
 
+  // --- User Game Actions ---
   hostStartGame() {
     if (!this.state.isHost || !this.activeRoomId) return;
     const roomId = this.activeRoomId;
@@ -573,19 +621,33 @@ class CafePokerWebApp {
     });
   }
 
-  sendAction(action, raiseTo = null) {
+  _pruneSamSelection(snap) {
+    if (!snap || snap.gameType !== "SAM_LOC") return;
+    const self = snap.players.find((p) => p.id === snap.selfPlayerId);
+    const owned = new Set(self?.visibleCards || []);
+    const next = new Set();
+    for (const code of this.state.samSelectedCards) {
+      if (owned.has(code)) next.add(code);
+    }
+    this.state.samSelectedCards = next;
+  }
+
+  sendAction(action, raiseTo = null, cardCodes = []) {
     const roomId = this.activeRoomId;
     if (!roomId) return;
+    if (action === "SAM_PLAY" || action === "SAM_PASS") {
+      this.state.samSelectedCards = new Set();
+    }
     if (this.state.isHost) {
       const uid = this.service.requireUid();
       this.enqueueHostOp(async () => {
         const prevHand = this.hostEngine.handNumber;
-        const res = this.hostEngine.applyAction(uid, action, raiseTo);
+        const res = this.hostEngine.applyAction(uid, action, raiseTo, cardCodes);
         if (!res.accepted) {
           this.showToast(res.errorMessage || "Không thể thực hiện.");
           return;
         }
-        await this.syncHostState(roomId, this.hostEngine.handNumber !== prevHand);
+        await this.syncHostState(roomId, this.hostEngine.handNumber !== prevHand || action === "SAM_PLAY");
         if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
       });
     } else {
@@ -596,7 +658,8 @@ class CafePokerWebApp {
           senderName: this.state.savedPlayerName,
           commandType: "ACTION",
           actionName: action,
-          amount: raiseTo || 0
+          amount: raiseTo || 0,
+          note: Array.isArray(cardCodes) && cardCodes.length > 0 ? cardCodes.join(",") : ""
         })
         .catch((err) => this.showToast(`Gửi lệnh thất bại: ${err?.message || "Lỗi mạng"}`));
     }
@@ -759,11 +822,12 @@ class CafePokerWebApp {
           });
         }
       } catch {
-        // ignore
+        // ignore network error on teardown
       }
     }
   }
 
+  // --- Rendering ---
   renderCardHtml(code, sizeClass = "") {
     const parsed = parseCardCode(code);
     if (!parsed) return `<div class="card-placeholder"></div>`;
@@ -777,14 +841,16 @@ class CafePokerWebApp {
   }
 
   renderAuthScreen() {
-    const errHtml = this.state.errorMessage ? `<div class="alert-error">${esc(this.state.errorMessage)}</div>` : "";
+    const errHtml = this.state.errorMessage
+      ? `<div class="alert-error">${esc(this.state.errorMessage)}</div>`
+      : "";
     return `
       <div class="container">
         <div class="hero-box">
           <div class="hero-overlay">
-            <div style="font-size:2.4rem;margin-bottom:4px;">♠️</div>
-            <h1 class="brand-title">Cafe Poker</h1>
-            <p class="brand-sub">Texas Hold'em Online • Chơi chung trên iPhone, Android &amp; PC</p>
+            <div style="font-size:2.4rem;margin-bottom:4px;">♠️♦️</div>
+            <h1 class="brand-title">Cafe Poker &amp; Sâm</h1>
+            <p class="brand-sub">Texas Hold'em Poker &amp; Sâm Lốc • Chơi chung iPhone, Android &amp; PC</p>
           </div>
         </div>
 
@@ -792,15 +858,15 @@ class CafePokerWebApp {
           <div>
             <h2 style="margin:0 0 6px;color:var(--gold);font-size:1.2rem;">Chơi Online từ xa (0đ)</h2>
             <p style="margin:0;color:var(--muted);font-size:0.9rem;line-height:1.5;">
-              Kết nối trực tiếp cùng bàn với ứng dụng Cafe Poker trên Android &amp; iPhone qua 4G, 5G hoặc khác Wi-Fi.
+              Kết nối trực tiếp cùng bàn với ứng dụng trên Android &amp; iPhone qua 4G, 5G hoặc khác Wi-Fi.
             </p>
           </div>
 
           <div class="col" style="gap:8px;font-size:0.86rem;color:var(--text);">
-            <div>🌐 Tạo mã phòng 6 ký tự hoặc gửi link mời trực tiếp</div>
-            <div>🃏 Chia bài tẩy 2 lá bảo mật riêng từng người chơi</div>
-            <div>🪙 Xin thêm chip giữa ván có chủ phòng duyệt ngay</div>
-            <div>🏆 Hiển thị người thắng cho cả bàn &amp; trò chuyện trực tiếp</div>
+            <div>♠ <strong>Poker Texas Hold'em</strong> (2–8 người) &amp; ♦ <strong>Sâm Lốc 10 lá</strong> (2–5 người)</div>
+            <div>🔒 Chủ phòng cài mật khẩu, chọn mức cược/lá &amp; chip khởi đầu</div>
+            <div>🪙 Xin thêm chip giữa ván có chủ phòng đồng ý duyệt ngay</div>
+            <div>🏆 Hiển thị kết quả cả bàn &amp; trò chuyện trực tiếp</div>
           </div>
 
           ${errHtml}
@@ -820,22 +886,36 @@ class CafePokerWebApp {
   renderHubScreen() {
     const user = this.state.user;
     const errHtml = this.state.errorMessage ? `<div class="alert-error">${esc(this.state.errorMessage)}</div>` : "";
+    const filter = this.state.hubGameFilter;
+    const filteredRooms =
+      filter === "POKER"
+        ? this.state.openRooms.filter((r) => r.gameType !== "SAM_LOC")
+        : filter === "SAM_LOC"
+        ? this.state.openRooms.filter((r) => r.gameType === "SAM_LOC")
+        : this.state.openRooms;
+
     const roomsHtml = this.state.isLoadingRooms
       ? `<div class="card" style="text-align:center;color:var(--muted);">Đang tải danh sách phòng Online...</div>`
-      : this.state.openRooms.length === 0
+      : filteredRooms.length === 0
       ? `<div class="card" style="text-align:center;padding:28px 18px;">
            <div style="font-size:2rem;margin-bottom:8px;">☕🃏</div>
            <div style="font-weight:700;margin-bottom:6px;">Chưa có phòng Online nào đang mở</div>
-           <div style="font-size:0.86rem;color:var(--muted);">Nhấn "Tạo phòng" để mở bàn mới và gửi mã 6 ký tự cho bạn bè trên iPhone hoặc Android.</div>
+           <div style="font-size:0.86rem;color:var(--muted);">Chọn Poker hoặc Sâm Lốc rồi nhấn "Tạo phòng" để gửi mã 6 ký tự cho bạn bè trên iPhone &amp; Android.</div>
          </div>`
-      : this.state.openRooms
-          .map(
-            (r) => `
-          <button class="room-card" data-join-room="${esc(r.roomId)}">
+      : filteredRooms
+          .map((r) => {
+            const isSam = r.gameType === "SAM_LOC";
+            return `
+          <button class="room-card" style="border-color:${isSam ? "rgba(60,209,158,0.45)" : "rgba(226,180,84,0.35)"};" data-join-room="${esc(r.roomId)}">
             <div class="row-between">
               <div>
-                <div style="font-weight:700;color:var(--gold);font-size:1.02rem;">${esc(r.roomName)}</div>
-                <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">Chủ phòng: ${esc(r.hostName)}</div>
+                <div class="row" style="gap:7px;">
+                  <span class="pill ${isSam ? "mint" : "gold"}">${isSam ? "♦ SÂM LỐC" : "♠ POKER"}</span>
+                  <div style="font-weight:700;color:var(--gold);font-size:1rem;">${esc(r.roomName)}</div>
+                </div>
+                <div style="font-size:0.8rem;color:var(--muted);margin-top:3px;">
+                  Chủ phòng: ${esc(r.hostName)}${isSam ? ` • Cược ${formatChips(r.samBetPerCard)}/lá` : ""}
+                </div>
               </div>
               <span class="pill mint mono">#${esc(r.roomId)}</span>
             </div>
@@ -846,14 +926,15 @@ class CafePokerWebApp {
               <span class="pill ${r.passwordRequired ? "gold" : ""}">${r.passwordRequired ? "🔒 Mật khẩu" : "🔓 Mở"}</span>
             </div>
           </button>
-        `
-          )
+        `;
+          })
           .join("");
 
+    const selectedCreateGame = this.state.createForm.gameType;
     return `
       <header class="topbar">
         <div class="topbar-title">
-          <h1>Cafe Poker Online</h1>
+          <h1>Cafe Poker &amp; Sâm</h1>
           <span>${esc(user?.email || user?.displayName || "")}</span>
         </div>
         <div class="topbar-actions">
@@ -862,14 +943,43 @@ class CafePokerWebApp {
       </header>
       <div class="container col">
         ${errHtml}
+
+        <div style="font-size:0.78rem;color:var(--muted);font-weight:700;letter-spacing:0.6px;">CHỌN TRÒ CHƠI</div>
         <div class="grid-2">
-          <button class="btn btn-gold" id="btn-open-create" ${this.state.isBusy ? "disabled" : ""}>+ Tạo phòng</button>
+          <button type="button" class="game-choice-card ${selectedCreateGame === "POKER" ? "selected-gold" : ""}" data-hub-pick-game="POKER">
+            <div class="row-between">
+              <strong style="font-size:1.3rem;color:var(--gold);">♠</strong>
+              ${selectedCreateGame === "POKER" ? `<span class="pill gold">ĐANG CHỌN</span>` : ""}
+            </div>
+            <strong style="color:${selectedCreateGame === "POKER" ? "var(--gold)" : "var(--text)"};">Poker</strong>
+            <span style="font-size:0.78rem;color:var(--muted);">Texas Hold'em • 2–8 người</span>
+          </button>
+          <button type="button" class="game-choice-card ${selectedCreateGame === "SAM_LOC" ? "selected-mint" : ""}" data-hub-pick-game="SAM_LOC">
+            <div class="row-between">
+              <strong style="font-size:1.3rem;color:var(--mint);">♦</strong>
+              ${selectedCreateGame === "SAM_LOC" ? `<span class="pill mint">ĐANG CHỌN</span>` : ""}
+            </div>
+            <strong style="color:${selectedCreateGame === "SAM_LOC" ? "var(--mint)" : "var(--text)"};">Sâm Lốc</strong>
+            <span style="font-size:0.78rem;color:var(--muted);">10 lá • Chặt 2 • 2–5 người</span>
+          </button>
+        </div>
+
+        <div class="grid-2">
+          <button class="btn btn-gold" id="btn-open-create" ${this.state.isBusy ? "disabled" : ""}>
+            + Tạo ${selectedCreateGame === "SAM_LOC" ? "Sâm Lốc" : "Poker"}
+          </button>
           <button class="btn btn-outline-mint" id="btn-open-join-code" ${this.state.isBusy ? "disabled" : ""}>🔑 Nhập mã phòng</button>
         </div>
 
-        <div class="row-between" style="margin-top:4px;">
+        <div class="chip-presets" style="margin-top:2px;">
+          <button type="button" class="chip-btn ${filter === "ALL" ? "active" : ""}" data-hub-filter="ALL">Tất cả (${this.state.openRooms.length})</button>
+          <button type="button" class="chip-btn ${filter === "POKER" ? "active" : ""}" data-hub-filter="POKER">♠ Poker</button>
+          <button type="button" class="chip-btn ${filter === "SAM_LOC" ? "active" : ""}" data-hub-filter="SAM_LOC">♦ Sâm Lốc</button>
+        </div>
+
+        <div class="row-between" style="margin-top:2px;">
           <span style="font-size:0.88rem;color:var(--muted);font-weight:600;">
-            Phòng Online đang mở (${this.state.openRooms.length})
+            Phòng Online đang mở (${filteredRooms.length})
           </span>
           ${this.state.isBusy ? `<span class="pill gold">Đang kết nối...</span>` : ""}
         </div>
@@ -881,11 +991,14 @@ class CafePokerWebApp {
 
   renderCreateScreen() {
     const f = this.state.createForm;
+    const isSam = f.gameType === "SAM_LOC";
     const parsedChips = Math.max(100, Math.min(1000000, Math.floor(Number(f.startingChips) || 2000)));
+    const parsedSamBet = Math.max(1, Math.min(100000, Math.floor(Number(f.samBetPerCard) || 50)));
     const sb = Math.max(5, Math.floor(parsedChips / 100));
     const bb = sb * 2;
     const errHtml = this.state.errorMessage ? `<div class="alert-error">${esc(this.state.errorMessage)}</div>` : "";
     const chipPresets = [1000, 2000, 5000, 10000];
+    const samBetPresets = [10, 20, 50, 100, 200, 500];
     const timerPresets = [15, 20, 30, 45, 60];
 
     return `
@@ -893,13 +1006,22 @@ class CafePokerWebApp {
         <div class="row">
           <button class="icon-btn" id="btn-back-hub">←</button>
           <div class="topbar-title">
-            <h1>Tạo phòng Online</h1>
+            <h1>${isSam ? "Tạo phòng Sâm Lốc Online" : "Tạo phòng Poker Online"}</h1>
             <span>Tự động tạo mã phòng 6 ký tự</span>
           </div>
         </div>
       </header>
       <div class="container col">
         ${errHtml}
+
+        <div class="card col">
+          <strong style="font-size:0.95rem;">Chọn trò chơi</strong>
+          <div class="grid-2">
+            <button type="button" class="chip-btn ${!isSam ? "active" : ""}" data-create-game="POKER">♠ Poker (2–8 người)</button>
+            <button type="button" class="chip-btn ${isSam ? "active" : ""}" data-create-game="SAM_LOC">♦ Sâm Lốc (2–5 người)</button>
+          </div>
+        </div>
+
         <div class="card col">
           <div class="field">
             <label for="inp-player-name">Tên hiển thị của bạn</label>
@@ -907,7 +1029,7 @@ class CafePokerWebApp {
           </div>
           <div class="field">
             <label for="inp-room-name">Tên phòng</label>
-            <input class="input" id="inp-room-name" maxlength="28" value="${esc(f.roomName)}" placeholder="VD: Bàn Cafe Tối Nay" />
+            <input class="input" id="inp-room-name" maxlength="28" value="${esc(f.roomName)}" placeholder="${isSam ? "VD: Sâm Lốc Tối Nay" : "VD: Bàn Cafe Tối Nay"}" />
           </div>
           <div class="field">
             <label for="inp-room-pwd">Mật khẩu phòng (để trống nếu mở)</label>
@@ -918,7 +1040,7 @@ class CafePokerWebApp {
         <div class="card col">
           <div class="row-between">
             <strong style="font-size:0.95rem;">🪙 Số chip bắt đầu</strong>
-            <span class="pill mint mono">SB ${sb} / BB ${bb}</span>
+            <span class="pill mint mono">${isSam ? "Chủ phòng duyệt thêm chip" : `SB ${sb} / BB ${bb}`}</span>
           </div>
           <div class="chip-presets">
             ${chipPresets
@@ -931,9 +1053,34 @@ class CafePokerWebApp {
           <input class="input mono" id="inp-starting-chips" type="number" min="100" max="1000000" value="${parsedChips}" />
         </div>
 
+        ${
+          isSam
+            ? `
+        <div class="card col" style="border-color:rgba(60,209,158,0.5);">
+          <div class="row-between">
+            <strong style="font-size:0.95rem;color:var(--mint);">♦ Mức cược mỗi lá (Sâm Lốc)</strong>
+            <span class="pill mint mono">${formatChips(parsedSamBet)} / lá</span>
+          </div>
+          <div class="chip-presets">
+            ${samBetPresets
+              .map(
+                (v) =>
+                  `<button type="button" class="chip-btn ${parsedSamBet === v ? "active" : ""}" data-sam-bet-preset="${v}">${formatChips(v)}</button>`
+              )
+              .join("")}
+          </div>
+          <input class="input mono" id="inp-sam-bet" type="number" min="1" max="100000" value="${parsedSamBet}" />
+          <div style="font-size:0.78rem;color:var(--muted);">
+            Chặt 2 / Thối 2: ${formatChips(parsedSamBet * 10)} (x10) • Cóng: ${formatChips(parsedSamBet * 15)} (x15) • Báo Sâm: ${formatChips(parsedSamBet * 20)} (x20)
+          </div>
+        </div>
+        `
+            : ""
+        }
+
         <div class="card col">
           <div class="row-between">
-            <strong style="font-size:0.95rem;">⏱ Thời gian đặt cược</strong>
+            <strong style="font-size:0.95rem;">⏱ Thời gian mỗi lượt</strong>
             <span class="pill gold mono">${f.turnTimeoutSeconds} giây / lượt</span>
           </div>
           <div class="chip-presets">
@@ -945,11 +1092,17 @@ class CafePokerWebApp {
               .join("")}
           </div>
           <input type="range" id="inp-turn-timer" min="10" max="90" step="5" value="${f.turnTimeoutSeconds}" style="width:100%;accent-color:var(--gold);" />
-          <div style="font-size:0.8rem;color:var(--muted);">Hết thời gian suy nghĩ hệ thống sẽ tự động Xem bài hoặc Bỏ bài.</div>
+          <div style="font-size:0.8rem;color:var(--muted);">
+            ${
+              isSam
+                ? "Hết giờ hệ thống sẽ tự động Bỏ lượt hoặc đánh lá nhỏ nhất khi mở vòng mới."
+                : "Hết thời gian suy nghĩ hệ thống sẽ tự động Xem bài hoặc Bỏ bài."
+            }
+          </div>
         </div>
 
         <button class="btn btn-gold btn-full" id="btn-confirm-create" ${this.state.isBusy ? "disabled" : ""}>
-          ${this.state.isBusy ? "Đang tạo phòng..." : "🌐 Mở phòng Online"}
+          ${this.state.isBusy ? "Đang tạo phòng..." : isSam ? "♦ Mở phòng Sâm Lốc Online" : "♠ Mở phòng Poker Online"}
         </button>
       </div>
     `;
@@ -958,6 +1111,7 @@ class CafePokerWebApp {
   renderLobbyScreen() {
     const snap = this.state.snapshot;
     if (!snap) return "";
+    const isSam = snap.gameType === "SAM_LOC";
     const canStart = snap.players.length >= 2;
     const shareUrl = `${window.location.origin}${window.location.pathname}?room=${snap.roomId}`;
 
@@ -965,7 +1119,7 @@ class CafePokerWebApp {
       <header class="topbar">
         <div class="topbar-title">
           <h1>${esc(snap.roomName)}</h1>
-          <span>Phòng chờ Online • ${snap.players.length}/${snap.maxPlayers} người chơi</span>
+          <span>${isSam ? "♦ Sâm Lốc Online" : "♠ Poker Online"} • ${snap.players.length}/${snap.maxPlayers} người chơi</span>
         </div>
         <div class="topbar-actions">
           <button class="icon-btn gold" id="btn-open-chat">
@@ -990,8 +1144,13 @@ class CafePokerWebApp {
           </div>
 
           <div class="row" style="flex-wrap:wrap;gap:8px;">
+            <span class="pill ${isSam ? "mint" : "gold"}">${isSam ? "♦ SÂM LỐC (10 LÁ)" : "♠ TEXAS HOLD'EM"}</span>
             <span class="pill mono">🪙 ${formatChips(snap.startingChips)}</span>
-            <span class="pill mono">SB/BB ${snap.smallBlind}/${snap.bigBlind}</span>
+            ${
+              isSam
+                ? `<span class="pill mint mono">Cược ${formatChips(snap.samBetPerCard)}/lá</span>`
+                : `<span class="pill mono">SB/BB ${snap.smallBlind}/${snap.bigBlind}</span>`
+            }
             <span class="pill mono">⏱ ${snap.turnTimeoutSeconds}s</span>
             <span class="pill ${snap.hasPassword ? "gold" : ""}">${snap.hasPassword ? "🔒 Có mật khẩu" : "🔓 Mở"}</span>
           </div>
@@ -1133,7 +1292,7 @@ class CafePokerWebApp {
                        }
                      </div>`
                   : `<div style="font-size:0.82rem;color:var(--mint);text-align:center;">
-                       Đang chờ chủ phòng chia ván tiếp theo... (Bạn có thể nhấn "+ Chip" bất kỳ lúc nào)
+                       Đang chờ chủ phòng chia ván tiếp theo... (Bạn có thể nhấn "+ Xin chip" bất kỳ lúc nào)
                      </div>`
               }
             </div>
@@ -1198,7 +1357,7 @@ class CafePokerWebApp {
       const selfCardsHtml =
         self.visibleCards && self.visibleCards.length > 0
           ? self.visibleCards.map((c) => this.renderCardHtml(c, "lg")).join("")
-          : `<div style="color:var(--muted);font-size:0.84rem;">${self.eliminated ? "Hết chip — nhấn + Chip để chơi ván tiếp" : "Chưa có bài"}</div>`;
+          : `<div style="color:var(--muted);font-size:0.84rem;">${self.eliminated ? "Hết chip — nhấn + Xin chip để chơi ván tiếp" : "Chưa có bài"}</div>`;
       const timerPct = Math.max(0, Math.min(100, (snap.turnRemainingSeconds / Math.max(1, snap.turnTimeoutSeconds)) * 100));
 
       selfHtml = `
@@ -1308,6 +1467,272 @@ class CafePokerWebApp {
           <div class="seats-grid">${opponentsHtml}</div>
 
           ${selfHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  renderSamLocTableScreen() {
+    const snap = this.state.snapshot;
+    if (!snap) return "";
+    const self = snap.players.find((p) => p.id === snap.selfPlayerId);
+    const opponents = snap.players.filter((p) => p.id !== snap.selfPlayerId);
+    const isPlaying = snap.stage === "SAM_PLAYING";
+    const isShowdown = snap.stage === "SHOWDOWN" || snap.stage === "MATCH_OVER";
+    const isMyTurn = isPlaying && snap.activePlayerId === snap.selfPlayerId;
+    const isNewTrick = !snap.communityCards.length || snap.samLastPlayPlayerId === snap.selfPlayerId;
+
+    const myCards = sortSamCardCodes(self?.visibleCards || []);
+    const selectedArr = sortSamCardCodes([...this.state.samSelectedCards].filter((c) => myCards.includes(c)));
+    const selectedCombo = selectedArr.length > 0 ? evaluateSamCombo(selectedArr) : null;
+    const tableCombo =
+      !isNewTrick && snap.communityCards.length > 0 ? evaluateSamCombo(snap.communityCards) : null;
+    const isLastCardTwo =
+      selectedArr.length > 0 &&
+      selectedArr.length === myCards.length &&
+      selectedArr.some((c) => c[0] === "2");
+    const canPlaySelected =
+      isMyTurn && Boolean(selectedCombo) && !isLastCardTwo && canBeatSamCombo(selectedCombo, tableCombo);
+    const canPass = isMyTurn && !isNewTrick;
+    const canBaoSam = isPlaying && Boolean(snap.samCanBaoSam) && self && !self.eliminated;
+
+    const pendingReqs = this.state.isHost ? snap.pendingChipRequests || [] : [];
+    const chipReqBannerHtml =
+      pendingReqs.length > 0
+        ? `
+        <div class="chip-req-banner">
+          <div class="row-between">
+            <strong style="color:var(--gold);font-size:0.9rem;">🪙 Yêu cầu thêm chip (${pendingReqs.length})</strong>
+            <span class="pill gold mono">+${formatChips(pendingReqs[0].amount)}</span>
+          </div>
+          <div style="font-size:0.86rem;">
+            <strong>${esc(pendingReqs[0].playerName)}</strong> (đang có ${formatChips(pendingReqs[0].currentChips)} chip) xin thêm <strong>${formatChips(pendingReqs[0].amount)} chip</strong>
+            ${pendingReqs[0].note ? `<div style="color:var(--muted);margin-top:3px;">“${esc(pendingReqs[0].note)}”</div>` : ""}
+          </div>
+          <div class="grid-2">
+            <button class="btn btn-mint" style="min-height:42px;" data-approve-chip="${esc(pendingReqs[0].id)}">✓ Đồng ý</button>
+            <button class="btn btn-danger" style="min-height:42px;" data-reject-chip="${esc(pendingReqs[0].id)}">✕ Từ chối</button>
+          </div>
+        </div>
+      `
+        : "";
+
+    const centerCardsHtml =
+      snap.communityCards.length > 0
+        ? snap.communityCards.map((c) => this.renderCardHtml(c)).join("")
+        : `<div style="color:var(--muted);font-size:0.86rem;">Vòng đánh mới — chọn bộ bài để ra quân</div>`;
+
+    const winnerSpotlightHtml = isShowdown
+      ? (() => {
+          const winners = snap.handWinners || [];
+          const iWon = snap.winnerIds.includes(snap.selfPlayerId);
+          const canDealNext = snap.players.filter((p) => p.chips > 0 && p.connected).length >= 2;
+          return `
+            <div class="winner-spotlight">
+              <div class="row-between">
+                <strong style="color:var(--gold);font-size:1.02rem;">
+                  🏆 ${snap.stage === "MATCH_OVER" ? "KẾT THÚC TRẬN SÂM LỐC" : `KẾT QUẢ VÁN #${snap.handNumber}`}
+                </strong>
+                <span class="pill ${iWon ? "mint" : "gold"}">${iWon ? "BẠN THẮNG!" : "XEM KẾT QUẢ"}</span>
+              </div>
+              ${winners
+                .map(
+                  (w) => `
+                <div class="row-between" style="background:rgba(7,11,9,0.55);padding:9px 12px;border-radius:12px;">
+                  <div>
+                    <strong style="color:${w.playerId === snap.selfPlayerId ? "var(--mint)" : "var(--text)"};">
+                      👑 ${esc(w.playerName)}${w.playerId === snap.selfPlayerId ? " (Bạn)" : ""}
+                    </strong>
+                    ${w.handLabel ? `<div style="font-size:0.78rem;color:var(--muted);">${esc(w.handLabel)}</div>` : ""}
+                  </div>
+                  <span class="mono" style="color:var(--gold);font-weight:800;">+${formatChips(w.amountWon)}</span>
+                </div>
+              `
+                )
+                .join("")}
+              <div style="font-size:0.82rem;color:var(--muted);">${esc(snap.winningSummary)}</div>
+              ${
+                this.state.isHost
+                  ? `<div class="grid-2">
+                       ${
+                         canDealNext
+                           ? `<button class="btn btn-gold" id="btn-deal-next">🃏 Chia ván tiếp</button>`
+                           : `<button class="btn btn-surface" disabled>Cần ≥2 người còn chip</button>`
+                       }
+                       ${
+                         snap.stage === "MATCH_OVER"
+                           ? `<button class="btn btn-outline-mint" id="btn-reset-match">↻ Chơi lại từ đầu</button>`
+                           : `<button class="btn btn-outline-gold" id="btn-open-chip-modal-2">+ Thêm chip</button>`
+                       }
+                     </div>`
+                  : `<div style="font-size:0.82rem;color:var(--mint);text-align:center;">
+                       Đang chờ chủ phòng chia ván mới... (Bạn có thể nhấn "+ Chip" để xin thêm chip)
+                     </div>`
+              }
+            </div>
+          `;
+        })()
+      : "";
+
+    const opponentsHtml = opponents
+      .map((p) => {
+        const isActive = isPlaying && snap.activePlayerId === p.id;
+        const isWinner = isShowdown && snap.winnerIds.includes(p.id);
+        const isBaoSam = snap.samBaoSamPlayerId === p.id;
+        const cardCount = p.cardCount ?? (p.visibleCards?.length || 0);
+        const timerPct = Math.max(0, Math.min(100, (snap.turnRemainingSeconds / Math.max(1, snap.turnTimeoutSeconds)) * 100));
+        const revealCardsHtml =
+          isShowdown && p.visibleCards && p.visibleCards.length > 0
+            ? `<div class="row" style="flex-wrap:wrap;gap:3px;margin-top:3px;">${p.visibleCards.map((c) => this.renderCardHtml(c, "sm")).join("")}</div>`
+            : "";
+
+        return `
+          <div class="seat-card ${isActive ? "active" : ""} ${isWinner ? "winner" : ""} ${p.hasPassed || p.eliminated ? "folded" : ""}">
+            <div class="row-between">
+              <strong style="font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</strong>
+              <span class="pill ${cardCount === 1 && isPlaying ? "crimson" : "mint"} mono">
+                🃏 ${cardCount}${cardCount === 1 && isPlaying ? " • BÁO 1!" : " lá"}
+              </span>
+            </div>
+            <div class="row-between">
+              <span class="mono" style="color:var(--gold);font-size:0.86rem;font-weight:700;">🪙 ${formatChips(p.chips)}</span>
+              ${isBaoSam ? `<span class="pill crimson">🔥 BÁO SÂM</span>` : p.hasPassed && isPlaying ? `<span class="pill">Bỏ lượt</span>` : ""}
+            </div>
+            ${revealCardsHtml}
+            ${p.lastActionLabel ? `<div style="font-size:0.74rem;color:var(--muted);">${esc(p.lastActionLabel)}</div>` : ""}
+            ${
+              isActive
+                ? `<div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPct}%"></div></div>`
+                : ""
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    const comboHintText = isLastCardTwo
+      ? "⚠ Không được đánh lá 2 cuối cùng (Thối 2)!"
+      : selectedCombo
+      ? canPlaySelected
+        ? `✓ Hợp lệ: ${selectedCombo.label}`
+        : `✕ ${selectedCombo.label} không chặn được ${tableCombo?.label || "bài trên bàn"}`
+      : selectedArr.length > 0
+      ? "✕ Bộ bài đã chọn không hợp lệ"
+      : isMyTurn
+      ? isNewTrick
+        ? "Chạm vào lá bài để chọn bộ ra quân mở vòng mới"
+        : `Chọn bộ chặn ${snap.samLastPlayLabel || "bài trên bàn"} hoặc Bỏ lượt`
+      : `Đang chờ ${snap.players.find((p) => p.id === snap.activePlayerId)?.name || "..."} (${snap.turnRemainingSeconds}s)`;
+
+    const timerPctSelf = Math.max(0, Math.min(100, (snap.turnRemainingSeconds / Math.max(1, snap.turnTimeoutSeconds)) * 100));
+    const handFanHtml =
+      myCards.length > 0
+        ? myCards
+            .map((code) => {
+              const lifted = this.state.samSelectedCards.has(code);
+              return `<button type="button" class="sam-card-btn ${lifted ? "lifted" : ""}" data-sam-card="${esc(code)}">${this.renderCardHtml(code)}</button>`;
+            })
+            .join("")
+        : `<div style="color:var(--muted);font-size:0.85rem;padding:14px 0;">${
+            self?.eliminated ? "Hết chip — nhấn + Chip để xin thêm chip" : "Bạn đã hết bài!"
+          }</div>`;
+
+    return `
+      <div class="table-shell">
+        <header class="topbar" style="max-width:680px;">
+          <div class="topbar-title">
+            <h2>♦ ${esc(snap.roomName)}</h2>
+            <span>Ván #${snap.handNumber} • Cược ${formatChips(snap.samBetPerCard)}/lá</span>
+          </div>
+          <div class="topbar-actions">
+            <button class="icon-btn gold" id="btn-open-chip-modal" title="Xin / thêm chip">+ Chip</button>
+            <button class="icon-btn gold" id="btn-open-chat" title="Trò chuyện">
+              💬
+              ${this.state.unreadChatCount > 0 ? `<span class="badge-count">${this.state.unreadChatCount}</span>` : ""}
+            </button>
+            <button class="icon-btn danger" id="btn-leave-room" title="Rời phòng">✕</button>
+          </div>
+        </header>
+
+        <div class="table-content">
+          ${chipReqBannerHtml}
+
+          <div class="felt-board">
+            <div class="row" style="flex-wrap:wrap;justify-content:center;gap:8px;">
+              <div class="pot-display">♦ CƯỢC: ${formatChips(snap.samBetPerCard)} / LÁ</div>
+              ${
+                snap.samBaoSamPlayerId
+                  ? `<span class="pill crimson">🔥 ${esc(snap.players.find((p) => p.id === snap.samBaoSamPlayerId)?.name || "")} ĐANG BÁO SÂM</span>`
+                  : ""
+              }
+            </div>
+            ${
+              snap.samLastPlayLabel
+                ? `<div style="font-size:0.82rem;color:var(--mint);font-weight:700;">${esc(snap.samLastPlayPlayerName)}: ${esc(snap.samLastPlayLabel)}</div>`
+                : ""
+            }
+            <div class="sam-combo-row">${centerCardsHtml}</div>
+            <div class="event-banner">${esc(snap.lastEventBanner || "Sâm Lốc Online")}</div>
+          </div>
+
+          ${winnerSpotlightHtml}
+
+          <div class="seats-grid">${opponentsHtml}</div>
+
+          ${
+            self
+              ? `
+            <div class="self-panel ${isMyTurn ? "my-turn" : ""}">
+              <div class="row-between">
+                <div class="row" style="gap:6px;">
+                  <strong style="font-size:0.98rem;">${esc(self.name)}</strong>
+                  <span class="pill mint">BẠN</span>
+                  <span class="pill mono">${myCards.length} lá</span>
+                </div>
+                <span class="mono" style="color:var(--gold);font-weight:800;">🪙 ${formatChips(self.chips)}</span>
+              </div>
+
+              ${
+                isMyTurn
+                  ? `
+                <div class="row-between" style="font-size:0.8rem;color:${snap.turnRemainingSeconds <= 5 ? "var(--crimson)" : "var(--gold)"};font-weight:700;">
+                  <span>⚡ ĐẾN LƯỢT BẠN ĐÁNH</span>
+                  <span class="mono">${snap.turnRemainingSeconds}s</span>
+                </div>
+                <div class="timer-bar"><div class="timer-bar-fill ${snap.turnRemainingSeconds <= 5 ? "urgent" : ""}" style="width:${timerPctSelf}%"></div></div>
+              `
+                  : ""
+              }
+
+              <div class="sam-hand-fan">${handFanHtml}</div>
+
+              <div style="font-size:0.8rem;text-align:center;color:${
+                canPlaySelected ? "var(--mint)" : isLastCardTwo || (selectedArr.length > 0 && !selectedCombo) ? "var(--crimson)" : "var(--muted)"
+              };font-weight:600;">
+                ${esc(comboHintText)}
+              </div>
+
+              ${
+                canBaoSam
+                  ? `<button class="btn btn-danger btn-full" id="btn-sam-bao-sam">🔥 BÁO SÂM (x20 CƯỢC)</button>`
+                  : ""
+              }
+
+              ${
+                isPlaying
+                  ? `
+                <div class="action-bar">
+                  <button class="btn btn-surface" id="btn-sam-clear" ${selectedArr.length === 0 ? "disabled" : ""}>Bỏ chọn</button>
+                  <button class="btn btn-danger" id="btn-sam-pass" ${canPass ? "" : "disabled"}>Bỏ lượt</button>
+                  <button class="btn btn-gold" id="btn-sam-play" ${canPlaySelected ? "" : "disabled"}>Đánh bài</button>
+                </div>
+              `
+                  : ""
+              }
+            </div>
+          `
+              : ""
+          }
         </div>
       </div>
     `;
@@ -1440,7 +1865,12 @@ class CafePokerWebApp {
     else if (this.state.screen === "HUB") mainHtml = this.renderHubScreen();
     else if (this.state.screen === "CREATE") mainHtml = this.renderCreateScreen();
     else if (this.state.screen === "LOBBY") mainHtml = this.renderLobbyScreen();
-    else if (this.state.screen === "TABLE") mainHtml = this.renderTableScreen();
+    else if (this.state.screen === "TABLE") {
+      mainHtml =
+        this.state.snapshot?.gameType === "SAM_LOC"
+          ? this.renderSamLocTableScreen()
+          : this.renderTableScreen();
+    }
 
     const chatToastHtml = this.state.chatToast
       ? `<div class="chat-floating-toast" id="floating-chat-toast"><strong style="color:var(--gold);">${esc(this.state.chatToast.senderName)}:</strong> ${esc(this.state.chatToast.text)}</div>`
@@ -1486,16 +1916,48 @@ class CafePokerWebApp {
       });
     });
 
+    // Hub Game Picker & Filter
+    document.querySelectorAll("[data-hub-pick-game]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const g = b.getAttribute("data-hub-pick-game");
+        this.state.createForm.gameType = g;
+        if (!this.state.createForm.roomName || this.state.createForm.roomName === "Cafe Poker Online" || this.state.createForm.roomName === "Sâm Lốc Online") {
+          this.state.createForm.roomName = g === "SAM_LOC" ? "Sâm Lốc Online" : "Cafe Poker Online";
+        }
+        this.render();
+      });
+    });
+    document.querySelectorAll("[data-hub-filter]").forEach((b) => {
+      b.addEventListener("click", () => {
+        this.state.hubGameFilter = b.getAttribute("data-hub-filter");
+        this.render();
+      });
+    });
+
+    // Create Room Form
     on("btn-back-hub", "click", () => {
       this.state.errorMessage = null;
       this.state.screen = "HUB";
       this.render();
+    });
+    document.querySelectorAll("[data-create-game]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const g = b.getAttribute("data-create-game");
+        this.state.createForm.gameType = g;
+        if (!this.state.createForm.roomName || this.state.createForm.roomName === "Cafe Poker Online" || this.state.createForm.roomName === "Sâm Lốc Online") {
+          this.state.createForm.roomName = g === "SAM_LOC" ? "Sâm Lốc Online" : "Cafe Poker Online";
+        }
+        this.render();
+      });
     });
     on("inp-player-name", "input", (e) => (this.state.createForm.playerName = e.target.value));
     on("inp-room-name", "input", (e) => (this.state.createForm.roomName = e.target.value));
     on("inp-room-pwd", "input", (e) => (this.state.createForm.password = e.target.value));
     on("inp-starting-chips", "input", (e) => {
       this.state.createForm.startingChips = Number(e.target.value) || 2000;
+    });
+    on("inp-sam-bet", "input", (e) => {
+      this.state.createForm.samBetPerCard = Number(e.target.value) || 50;
     });
     on("inp-turn-timer", "input", (e) => {
       this.state.createForm.turnTimeoutSeconds = Number(e.target.value) || 30;
@@ -1507,6 +1969,12 @@ class CafePokerWebApp {
         this.render();
       });
     });
+    document.querySelectorAll("[data-sam-bet-preset]").forEach((b) => {
+      b.addEventListener("click", () => {
+        this.state.createForm.samBetPerCard = Number(b.getAttribute("data-sam-bet-preset"));
+        this.render();
+      });
+    });
     document.querySelectorAll("[data-timer-preset]").forEach((b) => {
       b.addEventListener("click", () => {
         this.state.createForm.turnTimeoutSeconds = Number(b.getAttribute("data-timer-preset"));
@@ -1515,6 +1983,7 @@ class CafePokerWebApp {
     });
     on("btn-confirm-create", "click", () => this.createOnlineRoom());
 
+    // Lobby & Table common
     on("btn-copy-code", "click", () => {
       if (this.state.snapshot) {
         navigator.clipboard?.writeText(this.state.snapshot.roomId).catch(() => {});
@@ -1533,9 +2002,12 @@ class CafePokerWebApp {
       const msg = this.state.isHost
         ? "Bạn là chủ phòng. Đóng phòng sẽ kết thúc bàn chơi của mọi người. Tiếp tục?"
         : "Bạn có chắc chắn muốn rời phòng này không?";
-      if (window.confirm(msg)) this.leaveOrCloseRoom();
+      if (window.confirm(msg)) {
+        this.leaveOrCloseRoom();
+      }
     });
 
+    // Table actions
     on("btn-deal-next", "click", () => this.hostDealNextHand());
     on("btn-reset-match", "click", () => this.hostResetMatch());
     on("btn-open-chip-modal", "click", () => {
@@ -1581,6 +2053,28 @@ class CafePokerWebApp {
     });
     on("btn-act-allin", "click", () => this.sendAction("ALL_IN"));
 
+    // Sâm Lốc Table Events
+    document.querySelectorAll("[data-sam-card]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const code = b.getAttribute("data-sam-card");
+        if (!code) return;
+        if (this.state.samSelectedCards.has(code)) this.state.samSelectedCards.delete(code);
+        else this.state.samSelectedCards.add(code);
+        this.render();
+      });
+    });
+    on("btn-sam-clear", "click", () => {
+      this.state.samSelectedCards = new Set();
+      this.render();
+    });
+    on("btn-sam-pass", "click", () => this.sendAction("SAM_PASS"));
+    on("btn-sam-bao-sam", "click", () => this.sendAction("SAM_BAO_SAM"));
+    on("btn-sam-play", "click", () => {
+      const cards = sortSamCardCodes([...this.state.samSelectedCards]);
+      if (cards.length > 0) this.sendAction("SAM_PLAY", null, cards);
+    });
+
+    // Chat
     on("btn-open-chat", "click", () => {
       this.state.isChatOpen = true;
       this.state.unreadChatCount = 0;
@@ -1615,6 +2109,7 @@ class CafePokerWebApp {
       b.addEventListener("click", () => this.sendChat(b.getAttribute("data-quick-chat")));
     });
 
+    // Modals
     on("modal-cancel", "click", () => {
       this.state.modal = null;
       this.render();

@@ -217,7 +217,7 @@ fun JoinRoomScreen(
                             )
                         }
                         Text(
-                            text = "Đang tìm phòng Poker trên mạng LAN...",
+                            text = "Đang tìm phòng Poker & Sâm Lốc trên mạng LAN...",
                             style = MaterialTheme.typography.titleMedium,
                             textAlign = TextAlign.Center
                         )
@@ -320,7 +320,9 @@ private fun DiscoveredRoomCard(
     onClick: () -> Unit
 ) {
     val locked = room.isLocked
-    val borderColor = if (locked) CrimsonBet.copy(alpha = 0.4f) else MintTeal.copy(alpha = 0.45f)
+    val isSam = room.gameType == com.example.poker.model.GameType.SAM_LOC.name
+    val accentColor = if (isSam) MintTeal else BrassGold
+    val borderColor = if (locked) CrimsonBet.copy(alpha = 0.4f) else accentColor.copy(alpha = 0.48f)
 
     Card(
         onClick = onClick,
@@ -343,14 +345,29 @@ private fun DiscoveredRoomCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            color = accentColor.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = if (isSam) "♦ SÂM LỐC" else "♠ POKER",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = accentColor
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         Text(
                             text = room.roomName,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         if (room.hasPassword) {
-                            Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = "Có mật khẩu",
@@ -359,6 +376,7 @@ private fun DiscoveredRoomCard(
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Chủ phòng: ${room.hostName} • ${room.hostIp}:${room.port}",
                         style = MaterialTheme.typography.bodySmall.copy(
@@ -406,7 +424,7 @@ private fun DiscoveredRoomCard(
                 )
                 RoomStatBadge(
                     icon = Icons.Filled.Toll,
-                    text = "%,d".format(room.startingChips)
+                    text = if (isSam) "%,d (%,d/lá)".format(room.startingChips, room.samBetPerCard) else "%,d".format(room.startingChips)
                 )
                 RoomStatBadge(
                     icon = Icons.Filled.Timer,

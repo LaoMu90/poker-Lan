@@ -91,6 +91,8 @@ class OnlinePokerRepository(
                 "hostUid" to uid,
                 "hostName" to hostName.trim().take(30).ifEmpty { "Chủ Bàn" },
                 "roomName" to snapshot.roomName.trim().take(40).ifEmpty { "Cafe Poker" },
+                "gameType" to snapshot.gameType,
+                "samBetPerCard" to snapshot.samBetPerCard.coerceIn(1, 100_000),
                 "passwordRequired" to passwordRequired,
                 "passwordHash" to passwordHash.take(64),
                 "locked" to false,
@@ -107,9 +109,14 @@ class OnlinePokerRepository(
                 "pot" to snapshot.pot.coerceAtLeast(0),
                 "currentBet" to snapshot.currentBet.coerceAtLeast(0),
                 "minRaiseIncrement" to snapshot.minRaiseIncrement.coerceAtLeast(0),
-                "communityCards" to snapshot.communityCards.take(5),
+                "communityCards" to snapshot.communityCards.take(10),
                 "activePlayerId" to (snapshot.activePlayerId ?: "").take(128),
                 "turnRemainingSeconds" to snapshot.turnRemainingSeconds.coerceIn(0, 90),
+                "samLastPlayPlayerId" to (snapshot.samLastPlayPlayerId ?: "").take(128),
+                "samLastPlayPlayerName" to snapshot.samLastPlayPlayerName.take(30),
+                "samLastPlayLabel" to snapshot.samLastPlayLabel.take(60),
+                "samBaoSamPlayerId" to (snapshot.samBaoSamPlayerId ?: "").take(128),
+                "samCanBaoSam" to snapshot.samCanBaoSam,
                 "winnerIds" to snapshot.winnerIds.take(8),
                 "handWinners" to serializeWinners(snapshot.handWinners),
                 "winningSummary" to snapshot.winningSummary.take(400),
@@ -148,9 +155,14 @@ class OnlinePokerRepository(
                 "pot" to snapshot.pot.coerceAtLeast(0),
                 "currentBet" to snapshot.currentBet.coerceAtLeast(0),
                 "minRaiseIncrement" to snapshot.minRaiseIncrement.coerceAtLeast(0),
-                "communityCards" to snapshot.communityCards.take(5),
+                "communityCards" to snapshot.communityCards.take(10),
                 "activePlayerId" to (snapshot.activePlayerId ?: "").take(128),
                 "turnRemainingSeconds" to snapshot.turnRemainingSeconds.coerceIn(0, 90),
+                "samLastPlayPlayerId" to (snapshot.samLastPlayPlayerId ?: "").take(128),
+                "samLastPlayPlayerName" to snapshot.samLastPlayPlayerName.take(30),
+                "samLastPlayLabel" to snapshot.samLastPlayLabel.take(60),
+                "samBaoSamPlayerId" to (snapshot.samBaoSamPlayerId ?: "").take(128),
+                "samCanBaoSam" to snapshot.samCanBaoSam,
                 "winnerIds" to snapshot.winnerIds.take(8),
                 "handWinners" to serializeWinners(snapshot.handWinners),
                 "winningSummary" to snapshot.winningSummary.take(400),
@@ -203,7 +215,7 @@ class OnlinePokerRepository(
                 "hostUid" to hostUid,
                 "playerUid" to playerUid,
                 "handNumber" to handNumber.coerceAtLeast(0),
-                "cards" to cards.take(2),
+                "cards" to cards.take(10),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             privateHandsCollection(roomId).document(playerUid).set(payload).await()
@@ -411,10 +423,12 @@ class OnlinePokerRepository(
                 "smallBlind" to p.isSmallBlind,
                 "bigBlind" to p.isBigBlind,
                 "hasHoleCards" to p.hasHoleCards,
-                "visibleCards" to p.visibleCards.take(2),
+                "visibleCards" to p.visibleCards.take(10),
                 "lastActionLabel" to p.lastActionLabel.take(60),
                 "winningHandLabel" to p.winningHandLabel.take(60),
-                "wonAmount" to p.wonAmount
+                "wonAmount" to p.wonAmount,
+                "cardCount" to p.cardCount,
+                "hasPassed" to p.hasPassed
             )
         }
     }
@@ -464,7 +478,9 @@ class OnlinePokerRepository(
             passwordRequired = doc.getBoolean("passwordRequired") ?: false,
             locked = doc.getBoolean("locked") ?: false,
             status = doc.getString("status") ?: "OPEN",
-            createdAtMs = createdAtMs
+            createdAtMs = createdAtMs,
+            gameType = doc.getString("gameType") ?: "POKER",
+            samBetPerCard = (doc.get("samBetPerCard") as? Number)?.toInt() ?: 50
         )
     }
 
@@ -501,7 +517,9 @@ class OnlinePokerRepository(
                 visibleCards = (m["visibleCards"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
                 lastActionLabel = m["lastActionLabel"] as? String ?: "",
                 winningHandLabel = m["winningHandLabel"] as? String ?: "",
-                wonAmount = (m["wonAmount"] as? Number)?.toInt() ?: 0
+                wonAmount = (m["wonAmount"] as? Number)?.toInt() ?: 0,
+                cardCount = (m["cardCount"] as? Number)?.toInt() ?: 0,
+                hasPassed = m["hasPassed"] as? Boolean ?: false
             )
         }
 
@@ -563,7 +581,14 @@ class OnlinePokerRepository(
             winningSummary = doc.getString("winningSummary") ?: "",
             lastEventBanner = doc.getString("lastEventBanner") ?: "",
             pendingChipRequests = chipRequests,
-            selfPlayerId = auth.currentUser?.uid ?: ""
+            selfPlayerId = auth.currentUser?.uid ?: "",
+            gameType = doc.getString("gameType") ?: "POKER",
+            samBetPerCard = (doc.get("samBetPerCard") as? Number)?.toInt() ?: 50,
+            samLastPlayPlayerId = doc.getString("samLastPlayPlayerId").orEmpty().ifBlank { null },
+            samLastPlayPlayerName = doc.getString("samLastPlayPlayerName") ?: "",
+            samLastPlayLabel = doc.getString("samLastPlayLabel") ?: "",
+            samBaoSamPlayerId = doc.getString("samBaoSamPlayerId").orEmpty().ifBlank { null },
+            samCanBaoSam = doc.getBoolean("samCanBaoSam") ?: false
         )
 
         return OnlineRoomDocument(

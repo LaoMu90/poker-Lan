@@ -1,6 +1,7 @@
 package com.example.poker.network
 
-import com.example.poker.engine.PokerGameEngine
+import com.example.poker.engine.CardGameEngine
+import com.example.poker.engine.createCardGameEngine
 import com.example.poker.model.ChatMessage
 import com.example.poker.model.GameStage
 import com.example.poker.model.PlayerActionType
@@ -64,7 +65,7 @@ class PokerLanServer(
     val roomId: String = UUID.randomUUID().toString().take(8)
     val hostPlayerId: String = "host_${UUID.randomUUID().toString().take(8)}"
 
-    private val engine = PokerGameEngine(roomId = roomId, config = config)
+    private val engine: CardGameEngine = createCardGameEngine(roomId = roomId, config = config)
     private val clients = ConcurrentHashMap<String, ClientPeer>()
     private val chatHistory = mutableListOf<ChatMessage>()
 
@@ -149,9 +150,13 @@ class PokerLanServer(
         null
     }
 
-    suspend fun hostAction(action: PlayerActionType, raiseToAmount: Int? = null): String? =
+    suspend fun hostAction(
+        action: PlayerActionType,
+        raiseToAmount: Int? = null,
+        cardCodes: List<String> = emptyList()
+    ): String? =
         stateMutex.withLock {
-            val result = engine.applyAction(hostPlayerId, action, raiseToAmount)
+            val result = engine.applyAction(hostPlayerId, action, raiseToAmount, cardCodes)
             if (!result.accepted) return@withLock result.errorMessage
             result.systemAnnouncement?.let { appendSystemMessageLocked(it) }
             broadcastSnapshotsLocked()
@@ -356,10 +361,20 @@ class PokerLanServer(
                     PlayerActionType.entries.firstOrNull { it.name == name }
                 } ?: return
                 stateMutex.withLock {
-                    val res = engine.applyAction(playerId, actionType, msg.amount)
+                    val res = engine.applyAction(playerId, actionType, msg.amount, msg.cards.orEmpty())
                     if (res.accepted) {
                         res.systemAnnouncement?.let { appendSystemMessageLocked(it) }
                         broadcastSnapshotsLocked()
+                    } else if (!res.errorMessage.isNullOrBlank()) {
+                        clients[playerId]?.sendLine(
+                            ProtocolJson.encodeWire(
+                                WireMessage(
+                                    type = LanConstants.TYPE_CHIP_NOTICE,
+                                    approved = false,
+                                    text = res.errorMessage
+                                )
+                            )
+                        )
                     }
                 }
             }
@@ -416,10 +431,7 @@ class PokerLanServer(
         while (running && scope.isActive) {
             delay(1_000L)
             stateMutex.withLock {
-                val stage = engine.stage
-                if (stage == GameStage.PREFLOP || stage == GameStage.FLOP ||
-                    stage == GameStage.TURN || stage == GameStage.RIVER
-                ) {
+                if (engine.isActivePlayStage()) {
                     val tickRes = engine.onTimerTick()
                     tickRes?.systemAnnouncement?.let { appendSystemMessageLocked(it) }
                     broadcastSnapshotsLocked()
@@ -504,11 +516,13 @@ class PokerLanServer(
                 hostName = engine.getPlayerName(hostPlayerId) ?: hostDisplayName,
                 tcpPort = boundPort,
                 playerCount = engine.playerCount(),
-                maxPlayers = config.maxPlayers,
+                maxPlayers = config.effectiveMaxPlayers,
                 startingChips = config.startingChips,
                 turnTimeoutSeconds = config.turnTimeoutSeconds,
                 hasPassword = config.hasPassword,
-                isLocked = engine.isLocked
+                isLocked = engine.isLocked,
+                gameType = config.gameType.name,
+                samBetPerCard = config.samBetPerCard
             )
         }
         return ProtocolJson.encodeDiscovery(packet).toByteArray(StandardCharsets.UTF_8)

@@ -64,6 +64,8 @@ import com.example.ui.theme.ObsidianSurfaceVariant
 @Composable
 fun HomeScreen(
     localIp: String,
+    selectedGameType: com.example.poker.model.GameType,
+    onSelectGameType: (com.example.poker.model.GameType) -> Unit,
     onOnlineModeClick: () -> Unit,
     onCreateRoomClick: () -> Unit,
     onJoinRoomClick: () -> Unit
@@ -84,7 +86,7 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(290.dp)
+                    .height(250.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_poker_hero_banner_1796233151415),
@@ -147,7 +149,7 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(horizontal = 24.dp, vertical = 16.dp)
+                        .padding(horizontal = 24.dp, vertical = 14.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.app_name),
@@ -156,7 +158,7 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = stringResource(R.string.hero_subtitle),
+                        text = "Poker Texas Hold'em & Sâm Lốc • Wi-Fi LAN & Online",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
                     )
@@ -168,13 +170,52 @@ fun HomeScreen(
                 modifier = Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Game Mode Picker: Poker vs Sâm Lốc
+                Text(
+                    text = "CHỌN TRÒ CHƠI",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    GameChoiceCard(
+                        symbol = "♠",
+                        title = "Poker",
+                        subtitle = "Texas Hold'em\n2–8 người",
+                        selected = selectedGameType == com.example.poker.model.GameType.POKER,
+                        accentColor = BrassGold,
+                        testTag = "home_select_poker_card",
+                        onClick = { onSelectGameType(com.example.poker.model.GameType.POKER) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GameChoiceCard(
+                        symbol = "♦",
+                        title = "Sâm Lốc",
+                        subtitle = "10 lá • Chặt 2\n2–5 người",
+                        selected = selectedGameType == com.example.poker.model.GameType.SAM_LOC,
+                        accentColor = MintTeal,
+                        testTag = "home_select_sam_card",
+                        onClick = { onSelectGameType(com.example.poker.model.GameType.SAM_LOC) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                val isSam = selectedGameType == com.example.poker.model.GameType.SAM_LOC
                 ActionRoleCard(
-                    title = stringResource(R.string.btn_online_mode),
-                    subtitle = "Chơi từ xa qua Internet / 4G / khác Wi-Fi • Tạo mã phòng 6 ký tự hoặc vào bàn Online",
-                    badgeText = "ONLINE",
+                    title = if (isSam) "Chơi Sâm Lốc Online" else stringResource(R.string.btn_online_mode),
+                    subtitle = if (isSam) {
+                        "Chơi Sâm Lốc từ xa qua Internet / 4G • Tạo phòng có mật khẩu, chọn mức cược/lá & duyệt chip"
+                    } else {
+                        "Chơi từ xa qua Internet / 4G / khác Wi-Fi • Tạo mã phòng 6 ký tự hoặc vào bàn Online"
+                    },
+                    badgeText = if (isSam) "SÂM ONLINE" else "ONLINE",
                     accentColor = BrassGold,
                     containerBrush = Brush.linearGradient(
                         listOf(Color(0xFF2B220B), EmeraldFeltMid.copy(alpha = 0.55f), ObsidianSurface)
@@ -185,8 +226,12 @@ fun HomeScreen(
                 )
 
                 ActionRoleCard(
-                    title = stringResource(R.string.btn_create_room),
-                    subtitle = "Làm máy chủ Wi-Fi nội bộ • Cài tên phòng, mật khẩu, chip khởi đầu & thời gian cược",
+                    title = if (isSam) "Tạo phòng Sâm LAN" else stringResource(R.string.btn_create_room),
+                    subtitle = if (isSam) {
+                        "Làm chủ bàn Sâm Lốc Wi-Fi • Cài mật khẩu, mức cược/lá, chip khởi đầu & duyệt thêm chip"
+                    } else {
+                        "Làm máy chủ Wi-Fi nội bộ • Cài tên phòng, mật khẩu, chip khởi đầu & thời gian cược"
+                    },
                     badgeText = "LAN HOST",
                     accentColor = MintTeal,
                     containerBrush = Brush.linearGradient(
@@ -199,7 +244,7 @@ fun HomeScreen(
 
                 ActionRoleCard(
                     title = stringResource(R.string.btn_join_room),
-                    subtitle = "Tham gia cùng Wi-Fi • Quét tự động bàn trên mạng LAN hoặc nhập địa chỉ IP máy chủ",
+                    subtitle = "Quét tự động bàn Poker & Sâm Lốc trên mạng LAN hoặc nhập địa chỉ IP máy chủ",
                     badgeText = "LAN CLIENT",
                     accentColor = Color(0xFF7FD1B9),
                     containerBrush = Brush.linearGradient(
@@ -363,3 +408,91 @@ private fun FeatureHighlightItem(
         )
     }
 }
+
+@Composable
+private fun GameChoiceCard(
+    symbol: String,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val borderColor = if (selected) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+    val bgBrush = if (selected) {
+        Brush.verticalGradient(
+            listOf(accentColor.copy(alpha = 0.22f), ObsidianSurface)
+        )
+    } else {
+        Brush.verticalGradient(listOf(ObsidianSurface, ObsidianSurface))
+    }
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
+        modifier = modifier.testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(bgBrush)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accentColor.copy(alpha = if (selected) 0.26f else 0.12f))
+                        .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = symbol,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Black,
+                            color = accentColor
+                        )
+                    )
+                }
+                if (selected) {
+                    Surface(
+                        color = accentColor,
+                        shape = RoundedCornerShape(99.dp)
+                    ) {
+                        Text(
+                            text = "ĐANG CHỌN",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                color = ObsidianBg
+                            ),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface
+                )
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+

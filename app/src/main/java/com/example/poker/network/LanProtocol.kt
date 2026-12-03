@@ -38,6 +38,7 @@ data class WireMessage(
     val password: String? = null,
     val action: String? = null,
     val amount: Int? = null,
+    val cards: List<String>? = null,
     val text: String? = null,
     val approved: Boolean? = null,
     val errorCode: String? = null,
@@ -60,7 +61,9 @@ data class DiscoveryPacket(
     val startingChips: Int = 2000,
     val turnTimeoutSeconds: Int = 30,
     val hasPassword: Boolean = false,
-    val isLocked: Boolean = false
+    val isLocked: Boolean = false,
+    val gameType: String = "POKER",
+    val samBetPerCard: Int = 50
 )
 
 object ProtocolJson {

@@ -39,6 +39,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,8 +99,16 @@ fun OnlineLobbyHubScreen(
 
     var showJoinByCodeDialog by remember { mutableStateOf(false) }
     var selectedRoom by remember { mutableStateOf<OnlineRoomListing?>(null) }
+    var gameFilter by rememberSaveable { mutableStateOf("ALL") } // ALL | POKER | SAM_LOC
     var playerName by rememberSaveable(initialPlayerName) {
         mutableStateOf(initialPlayerName.ifBlank { userDisplayName.ifBlank { "Người chơi" } })
+    }
+    val filteredRooms = remember(openRooms, gameFilter) {
+        when (gameFilter) {
+            "POKER" -> openRooms.filter { it.gameType != "SAM_LOC" }
+            "SAM_LOC" -> openRooms.filter { it.gameType == "SAM_LOC" }
+            else -> openRooms
+        }
     }
 
     Scaffold(
@@ -233,6 +243,45 @@ fun OnlineLobbyHubScreen(
                     }
                 }
 
+                // Game Filter Chips
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = gameFilter == "ALL",
+                            onClick = { gameFilter = "ALL" },
+                            label = { Text("Tất cả (${openRooms.size})") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BrassGold.copy(alpha = 0.22f),
+                                selectedLabelColor = BrassGold
+                            ),
+                            modifier = Modifier.testTag("online_filter_all")
+                        )
+                        FilterChip(
+                            selected = gameFilter == "POKER",
+                            onClick = { gameFilter = "POKER" },
+                            label = { Text("♠ Poker") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BrassGold.copy(alpha = 0.22f),
+                                selectedLabelColor = BrassGold
+                            ),
+                            modifier = Modifier.testTag("online_filter_poker")
+                        )
+                        FilterChip(
+                            selected = gameFilter == "SAM_LOC",
+                            onClick = { gameFilter = "SAM_LOC" },
+                            label = { Text("♦ Sâm Lốc") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MintTeal.copy(alpha = 0.22f),
+                                selectedLabelColor = MintTeal
+                            ),
+                            modifier = Modifier.testTag("online_filter_sam")
+                        )
+                    }
+                }
+
                 // Section header
                 item {
                     Row(
@@ -243,7 +292,7 @@ fun OnlineLobbyHubScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Phòng Online đang mở (${openRooms.size})",
+                            text = "Phòng Online đang mở (${filteredRooms.size})",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -257,7 +306,7 @@ fun OnlineLobbyHubScreen(
                     }
                 }
 
-                if (!isLoadingRooms && openRooms.isEmpty()) {
+                if (!isLoadingRooms && filteredRooms.isEmpty()) {
                     item {
                         Surface(
                             color = ObsidianSurface,
@@ -283,7 +332,7 @@ fun OnlineLobbyHubScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Hãy nhấn \"Tạo phòng\" để mở bàn mới và gửi mã 6 ký tự cho bạn bè cùng tham gia từ xa.",
+                                    text = "Hãy nhấn \"Tạo phòng\" để mở bàn Poker hoặc Sâm Lốc mới và gửi mã 6 ký tự cho bạn bè cùng tham gia từ xa.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -292,7 +341,7 @@ fun OnlineLobbyHubScreen(
                         }
                     }
                 } else {
-                    items(openRooms, key = { it.roomId }) { room ->
+                    items(filteredRooms, key = { it.roomId }) { room ->
                         OnlineRoomCard(
                             room = room,
                             onClick = {
@@ -347,11 +396,13 @@ private fun OnlineRoomCard(
     room: OnlineRoomListing,
     onClick: () -> Unit
 ) {
+    val isSam = room.gameType == "SAM_LOC"
+    val accentColor = if (isSam) MintTeal else BrassGold
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
-        border = BorderStroke(1.dp, BrassGold.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("online_room_card_${room.roomId}")
@@ -368,13 +419,36 @@ private fun OnlineRoomCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = accentColor.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = if (isSam) "♦ SÂM LỐC" else "♠ POKER",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = accentColor
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = room.roomName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = BrassGold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = room.roomName,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = BrassGold
-                    )
-                    Text(
-                        text = "Chủ phòng: ${room.hostName}",
+                        text = if (isSam) {
+                            "Chủ phòng: ${room.hostName} • Cược %,d/lá".format(room.samBetPerCard)
+                        } else {
+                            "Chủ phòng: ${room.hostName}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -406,7 +480,7 @@ private fun OnlineRoomCard(
                 )
                 OnlineInfoTag(
                     icon = Icons.Filled.Toll,
-                    text = "%,d".format(room.startingChips)
+                    text = if (isSam) "%,d (%,d/lá)".format(room.startingChips, room.samBetPerCard) else "%,d".format(room.startingChips)
                 )
                 OnlineInfoTag(
                     icon = Icons.Filled.Timer,
