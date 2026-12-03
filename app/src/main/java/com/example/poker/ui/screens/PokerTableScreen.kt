@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Info
@@ -83,7 +84,11 @@ import com.example.poker.model.PlayerActionType
 import com.example.poker.model.PlayerView
 import com.example.poker.model.TableSnapshot
 import com.example.poker.ui.components.EmptyCardSlot
+import com.example.poker.ui.components.HandResultSpotlightCard
+import com.example.poker.ui.components.HostChipRequestsListDialog
+import com.example.poker.ui.components.HostPendingChipBanner
 import com.example.poker.ui.components.PlayingCardView
+import com.example.poker.ui.components.RequestChipsDialog
 import com.example.ui.theme.AmberTimer
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.BrassGoldContainer
@@ -113,15 +118,27 @@ fun PokerTableScreen(
     onAction: (PlayerActionType, Int?) -> Unit,
     onDealNextHand: () -> Unit,
     onResetMatch: () -> Unit,
+    onRequestOrAddChips: (Int, String) -> Unit,
+    onApproveChipRequest: (String) -> Unit,
+    onRejectChipRequest: (String) -> Unit,
     onOpenChat: () -> Unit,
     onLeaveOrClose: () -> Unit
 ) {
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showRoomInfoDialog by remember { mutableStateOf(false) }
+    var showRequestChipsDialog by remember { mutableStateOf(false) }
+    var showHostRequestsDialog by remember { mutableStateOf(false) }
+
+    val isHandOverStage = snapshot.gameStage == GameStage.SHOWDOWN ||
+        snapshot.gameStage == GameStage.MATCH_OVER
+    var dismissedResultForHand by remember(snapshot.handNumber, isHandOverStage) {
+        mutableStateOf(false)
+    }
 
     BackHandler { showLeaveDialog = true }
 
     val self = snapshot.selfPlayer
+    val myPendingRequest = snapshot.pendingChipRequests.firstOrNull { it.playerId == snapshot.selfPlayerId }
     val opponents = remember(snapshot.players, snapshot.selfPlayerId) {
         val selfSeat = self?.seatIndex ?: 0
         snapshot.players
@@ -150,11 +167,30 @@ fun PokerTableScreen(
         // 1. Top Compact Table HUD
         TableTopHud(
             snapshot = snapshot,
+            isHost = isHost,
             unreadChatCount = unreadChatCount,
+            pendingRequestCount = snapshot.pendingChipRequests.size,
+            onChipButtonClick = {
+                if (isHost && snapshot.pendingChipRequests.isNotEmpty()) {
+                    showHostRequestsDialog = true
+                } else {
+                    showRequestChipsDialog = true
+                }
+            },
             onOpenChat = onOpenChat,
             onOpenInfo = { showRoomInfoDialog = true },
             onExitClick = { showLeaveDialog = true }
         )
+
+        // 1b. Live Host Chip Request Approval Banner (immediate one-tap approve/reject)
+        if (isHost && snapshot.pendingChipRequests.isNotEmpty()) {
+            HostPendingChipBanner(
+                requests = snapshot.pendingChipRequests,
+                onApprove = onApproveChipRequest,
+                onReject = onRejectChipRequest,
+                onOpenAll = { showHostRequestsDialog = true }
+            )
+        }
 
         // 2. Opponents Row
         LazyRow(
@@ -310,6 +346,22 @@ fun PokerTableScreen(
                     }
                 }
 
+                // Universal End-of-Hand Winner Spotlight Overlay (shown to BOTH winners and losers)
+                this@Column.AnimatedVisibility(
+                    visible = isHandOverStage && !dismissedResultForHand &&
+                        (snapshot.handWinners.isNotEmpty() || snapshot.winningSummary.isNotBlank()),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 6.dp)
+                ) {
+                    HandResultSpotlightCard(
+                        snapshot = snapshot,
+                        onDismiss = { dismissedResultForHand = true }
+                    )
+                }
+
                 // Floating Incoming Chat Toast Overlay inside Table
                 this@Column.AnimatedVisibility(
                     visible = latestChatToast != null,
@@ -359,11 +411,34 @@ fun PokerTableScreen(
                 self = self,
                 selfBestHandName = selfBestHandName,
                 isHost = isHost,
+                hasPendingChipRequest = myPendingRequest != null,
+                onRequestChipsClick = { showRequestChipsDialog = true },
                 onAction = onAction,
                 onDealNextHand = onDealNextHand,
                 onResetMatch = onResetMatch
             )
         }
+    }
+
+    if (showRequestChipsDialog && self != null) {
+        RequestChipsDialog(
+            isHost = isHost,
+            currentChips = self.chips,
+            startingChips = snapshot.startingChips,
+            existingPendingAmount = myPendingRequest?.amount,
+            onDismiss = { showRequestChipsDialog = false },
+            onConfirm = onRequestOrAddChips
+        )
+    }
+
+    if (showHostRequestsDialog && isHost) {
+        HostChipRequestsListDialog(
+            requests = snapshot.pendingChipRequests,
+            onApprove = onApproveChipRequest,
+            onReject = onRejectChipRequest,
+            onHostSelfTopUpClick = { showRequestChipsDialog = true },
+            onDismiss = { showHostRequestsDialog = false }
+        )
     }
 
     if (showRoomInfoDialog) {
@@ -432,7 +507,10 @@ fun PokerTableScreen(
 @Composable
 private fun TableTopHud(
     snapshot: TableSnapshot,
+    isHost: Boolean,
     unreadChatCount: Int,
+    pendingRequestCount: Int,
+    onChipButtonClick: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenInfo: () -> Unit,
     onExitClick: () -> Unit
@@ -493,6 +571,26 @@ private fun TableTopHud(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onChipButtonClick,
+                modifier = Modifier.testTag("table_chip_request_hud_button")
+            ) {
+                BadgedBox(
+                    badge = {
+                        if (isHost && pendingRequestCount > 0) {
+                            Badge(containerColor = AmberTimer) {
+                                Text(pendingRequestCount.toString(), color = OnBrassGold)
+                            }
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AddCircle,
+                        contentDescription = if (isHost) "Quản lý & thêm chip" else "Yêu cầu thêm chip",
+                        tint = MintTeal
+                    )
+                }
+            }
             IconButton(
                 onClick = onOpenChat,
                 modifier = Modifier.testTag("table_chat_button")
@@ -673,6 +771,8 @@ private fun SelfPlayerAndActionConsole(
     self: PlayerView,
     selfBestHandName: String?,
     isHost: Boolean,
+    hasPendingChipRequest: Boolean,
+    onRequestChipsClick: () -> Unit,
     onAction: (PlayerActionType, Int?) -> Unit,
     onDealNextHand: () -> Unit,
     onResetMatch: () -> Unit
@@ -719,7 +819,7 @@ private fun SelfPlayerAndActionConsole(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Self Identity, Hole Cards & Live Timer Row
+            // Self Identity, Hole Cards & Live Timer / Xin Chip Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -727,7 +827,8 @@ private fun SelfPlayerAndActionConsole(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     // Self 2 Hole Cards
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -749,7 +850,9 @@ private fun SelfPlayerAndActionConsole(
                             Text(
                                 text = self.name,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             if (self.isDealer) PositionChipBadge("D", BrassGold, OnBrassGold)
                             if (self.isSmallBlind) PositionChipBadge("SB", MintTealContainer, MintTeal)
@@ -764,7 +867,7 @@ private fun SelfPlayerAndActionConsole(
                                 text = "Chip: %,d".format(self.chips),
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontFamily = MonoChipFamily,
-                                    color = BrassGold
+                                    color = if (self.chips == 0) CrimsonBet else BrassGold
                                 )
                             )
                             if (self.currentBet > 0) {
@@ -797,34 +900,75 @@ private fun SelfPlayerAndActionConsole(
                     }
                 }
 
-                // Live Turn Countdown Pill
-                if (snapshot.activePlayerId != null) {
-                    val activeIsMe = isMyTurn
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    // Live Turn Countdown Pill
+                    if (snapshot.activePlayerId != null) {
+                        val activeIsMe = isMyTurn
+                        Surface(
+                            color = if (activeIsMe) timerColor.copy(alpha = 0.18f) else ObsidianSurfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (activeIsMe) timerColor else MaterialTheme.colorScheme.outline
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Timer,
+                                    contentDescription = null,
+                                    tint = if (activeIsMe) timerColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "${snapshot.turnRemainingSeconds}s",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = MonoChipFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (activeIsMe) timerColor else MaterialTheme.colorScheme.onSurface
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    // Always-accessible Xin Chip / Them Chip pill (works whether chips > 0 or chips == 0)
                     Surface(
-                        color = if (activeIsMe) timerColor.copy(alpha = 0.18f) else ObsidianSurfaceVariant,
-                        shape = RoundedCornerShape(12.dp),
+                        onClick = onRequestChipsClick,
+                        color = if (hasPendingChipRequest) BrassGoldContainer else MintTealContainer,
+                        shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (activeIsMe) timerColor else MaterialTheme.colorScheme.outline
-                        )
+                            if (hasPendingChipRequest) BrassGold else MintTeal.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier.testTag("self_request_chips_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Timer,
+                                imageVector = Icons.Filled.AddCircle,
                                 contentDescription = null,
-                                tint = if (activeIsMe) timerColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                tint = if (hasPendingChipRequest) BrassGold else MintTeal,
+                                modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${snapshot.turnRemainingSeconds}s",
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontFamily = MonoChipFamily,
+                                text = when {
+                                    isHost -> "+ Chip"
+                                    hasPendingChipRequest -> "Chờ duyệt"
+                                    else -> "+ Xin chip"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = if (activeIsMe) timerColor else MaterialTheme.colorScheme.onSurface
+                                    color = if (hasPendingChipRequest) BrassGold else MintTeal
                                 )
                             )
                         }
@@ -862,27 +1006,68 @@ private fun SelfPlayerAndActionConsole(
 
                 GameStage.MATCH_OVER -> {
                     if (isHost) {
-                        Button(
-                            onClick = onResetMatch,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = BrassGold,
-                                contentColor = OnBrassGold
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("table_reset_match_button")
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.btn_new_match),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            )
+                        if (snapshot.canDealNextAfterMatchOver) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onResetMatch,
+                                    border = BorderStroke(1.dp, BrassGold),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp)
+                                        .testTag("table_reset_match_button")
+                                ) {
+                                    Text("Chơi lại", color = BrassGold, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = onDealNextHand,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BrassGold,
+                                        contentColor = OnBrassGold
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1.3f)
+                                        .height(50.dp)
+                                        .testTag("table_deal_next_button")
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Chia ván tiếp", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onResetMatch,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BrassGold,
+                                    contentColor = OnBrassGold
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("table_reset_match_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.btn_new_match),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
                         }
                     } else {
-                        WaitingStatusStrip("Trận đấu kết thúc. Đang chờ chủ phòng bắt đầu trận mới...")
+                        WaitingStatusStrip(
+                            if (self.chips == 0) {
+                                "Bạn đã hết chip. Bấm \"+ Xin chip\" để mua thêm hoặc chờ chủ phòng bắt đầu trận mới."
+                            } else {
+                                "Trận đấu kết thúc. Đang chờ chủ phòng chia tiếp hoặc chơi lại..."
+                            }
+                        )
                     }
                 }
 

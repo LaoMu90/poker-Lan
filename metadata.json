@@ -1,5 +1,5 @@
 {
-  "name": "LAN Poker",
+  "name": "Cafe Poker",
   "description": "Chơi Texas Hold'em Poker nhiều người qua mạng LAN với máy chủ tạo phòng, khóa phòng khi bắt đầu, đếm ngược đặt cược và trò chuyện trực tiếp trong bàn.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

@@ -144,6 +144,25 @@ data class PlayerView(
 )
 
 @JsonClass(generateAdapter = true)
+data class ChipRequest(
+    val id: String,
+    val playerId: String,
+    val playerName: String,
+    val amount: Int,
+    val currentChips: Int,
+    val note: String = "",
+    val createdAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class WinnerInfo(
+    val playerId: String,
+    val playerName: String,
+    val amountWon: Int,
+    val handLabel: String
+)
+
+@JsonClass(generateAdapter = true)
 data class TableSnapshot(
     val roomId: String,
     val roomName: String,
@@ -166,8 +185,10 @@ data class TableSnapshot(
     val turnRemainingSeconds: Int,
     val players: List<PlayerView>,
     val winnerIds: List<String>,
+    val handWinners: List<WinnerInfo> = emptyList(),
     val winningSummary: String,
     val lastEventBanner: String,
+    val pendingChipRequests: List<ChipRequest> = emptyList(),
     val selfPlayerId: String
 ) {
     val gameStage: GameStage
@@ -179,4 +200,7 @@ data class TableSnapshot(
     val isMyTurn: Boolean
         get() = activePlayerId != null && activePlayerId == selfPlayerId &&
             gameStage in listOf(GameStage.PREFLOP, GameStage.FLOP, GameStage.TURN, GameStage.RIVER)
+
+    val canDealNextAfterMatchOver: Boolean
+        get() = players.count { it.chips > 0 && it.isConnected } >= 2
 }

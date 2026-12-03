@@ -1,6 +1,7 @@
 package com.example.poker.engine
 
 import com.example.poker.model.Card
+import com.example.poker.model.ChipRequest
 import com.example.poker.model.GameStage
 import com.example.poker.model.PlayerActionType
 import com.example.poker.model.PlayerView
@@ -8,12 +9,22 @@ import com.example.poker.model.Rank
 import com.example.poker.model.RoomConfig
 import com.example.poker.model.Suit
 import com.example.poker.model.TableSnapshot
+import com.example.poker.model.WinnerInfo
 import java.security.SecureRandom
+import java.util.UUID
 import kotlin.random.Random
 import kotlin.random.asKotlinRandom
 
 data class EngineActionResult(
     val accepted: Boolean,
+    val errorMessage: String? = null,
+    val systemAnnouncement: String? = null
+)
+
+data class ChipDecisionResult(
+    val accepted: Boolean,
+    val request: ChipRequest? = null,
+    val approved: Boolean = false,
     val errorMessage: String? = null,
     val systemAnnouncement: String? = null
 )
@@ -64,8 +75,10 @@ class PokerGameEngine(
     private var minRaiseIncrement: Int = config.bigBlind
     private var pot: Int = 0
     private var winnerIds: List<String> = emptyList()
+    private var handWinners: List<WinnerInfo> = emptyList()
     private var winningSummary: String = ""
     private var lastEventBanner: String = "Đang chờ người chơi tham gia..."
+    private val pendingChipRequests = mutableListOf<ChipRequest>()
 
     fun playerCount(): Int = players.size
 
@@ -166,18 +179,101 @@ class PokerGameEngine(
     }
 
     fun dealNextHand(): EngineActionResult {
-        if (stage != GameStage.SHOWDOWN) {
+        if (stage != GameStage.SHOWDOWN && stage != GameStage.MATCH_OVER) {
             return EngineActionResult(accepted = false, errorMessage = "Chưa thể chia ván mới lúc này.")
         }
         val alivePlayers = players.filter { it.chips > 0 && it.isConnected }
         if (alivePlayers.size < 2) {
             finishMatch()
             return EngineActionResult(
-                accepted = true,
+                accepted = false,
+                errorMessage = "Cần ít nhất 2 người còn chip để tiếp tục (người hết chip có thể xin thêm chip).",
                 systemAnnouncement = winningSummary
             )
         }
         return startNewHandInternal()
+    }
+
+    fun submitChipRequest(playerId: String, amount: Int, note: String = ""): EngineActionResult {
+        val player = players.firstOrNull { it.id == playerId }
+            ?: return EngineActionResult(accepted = false, errorMessage = "Không tìm thấy người chơi.")
+        if (amount < 10 || amount > 1_000_000) {
+            return EngineActionResult(
+                accepted = false,
+                errorMessage = "Số chip yêu cầu phải từ 10 đến 1,000,000."
+            )
+        }
+        val cleanNote = note.trim().take(80)
+        pendingChipRequests.removeAll { it.playerId == playerId }
+        val req = ChipRequest(
+            id = UUID.randomUUID().toString().take(8),
+            playerId = player.id,
+            playerName = player.name,
+            amount = amount,
+            currentChips = player.chips,
+            note = cleanNote,
+            createdAtMs = System.currentTimeMillis()
+        )
+        pendingChipRequests.add(req)
+        val noteSuffix = if (cleanNote.isNotEmpty()) " (\"$cleanNote\")" else ""
+        return EngineActionResult(
+            accepted = true,
+            systemAnnouncement = "${player.name} yêu cầu thêm %,d chip$noteSuffix.".format(amount)
+        )
+    }
+
+    fun resolveChipRequest(requestId: String, approved: Boolean): ChipDecisionResult {
+        val idx = pendingChipRequests.indexOfFirst { it.id == requestId }
+        if (idx < 0) {
+            return ChipDecisionResult(accepted = false, errorMessage = "Yêu cầu thêm chip không còn tồn tại.")
+        }
+        val req = pendingChipRequests.removeAt(idx)
+        val player = players.firstOrNull { it.id == req.playerId }
+            ?: return ChipDecisionResult(accepted = false, errorMessage = "Người chơi không còn trong bàn.")
+
+        return if (approved) {
+            player.chips += req.amount
+            if (stage == GameStage.SHOWDOWN || stage == GameStage.MATCH_OVER || stage == GameStage.LOBBY) {
+                player.isEliminated = false
+            }
+            val msg = "Chủ phòng đã ĐỒNG Ý cộng +%,d chip cho ${player.name} (hiện có %,d chip)."
+                .format(req.amount, player.chips)
+            lastEventBanner = msg
+            ChipDecisionResult(
+                accepted = true,
+                request = req,
+                approved = true,
+                systemAnnouncement = msg
+            )
+        } else {
+            val msg = "Chủ phòng đã TỪ CHỐI yêu cầu thêm %,d chip của ${player.name}."
+                .format(req.amount)
+            lastEventBanner = msg
+            ChipDecisionResult(
+                accepted = true,
+                request = req,
+                approved = false,
+                systemAnnouncement = msg
+            )
+        }
+    }
+
+    fun hostAddChipsDirect(hostPlayerId: String, amount: Int): EngineActionResult {
+        val host = players.firstOrNull { it.id == hostPlayerId && it.isHost }
+            ?: return EngineActionResult(accepted = false, errorMessage = "Chỉ chủ phòng mới có quyền này.")
+        if (amount < 10 || amount > 1_000_000) {
+            return EngineActionResult(
+                accepted = false,
+                errorMessage = "Số chip thêm phải từ 10 đến 1,000,000."
+            )
+        }
+        host.chips += amount
+        if (stage == GameStage.SHOWDOWN || stage == GameStage.MATCH_OVER || stage == GameStage.LOBBY) {
+            host.isEliminated = false
+        }
+        val msg = "Chủ phòng ${host.name} đã thêm +%,d chip (hiện có %,d chip).".format(amount, host.chips)
+        lastEventBanner = msg
+        return EngineActionResult(accepted = true, systemAnnouncement = msg)
     }
 
     fun resetMatch(): EngineActionResult {
@@ -231,6 +327,7 @@ class PokerGameEngine(
         currentBet = 0
         minRaiseIncrement = config.bigBlind
         winnerIds = emptyList()
+        handWinners = emptyList()
         winningSummary = ""
 
         // Build and shuffle 52-card deck
@@ -480,7 +577,15 @@ class PokerGameEngine(
             soleWinner.wonAmount = pot
             soleWinner.winningHandLabel = "Đối thủ bỏ bài"
             winnerIds = listOf(soleWinner.id)
-            winningSummary = "${soleWinner.name} thắng $pot chip (các người chơi khác bỏ bài)."
+            handWinners = listOf(
+                WinnerInfo(
+                    playerId = soleWinner.id,
+                    playerName = soleWinner.name,
+                    amountWon = pot,
+                    handLabel = "Đối thủ bỏ bài"
+                )
+            )
+            winningSummary = "${soleWinner.name} thắng %,d chip (các người chơi khác bỏ bài).".format(pot)
             lastEventBanner = winningSummary
             activePlayerId = null
             stage = GameStage.SHOWDOWN
@@ -640,14 +745,22 @@ class PokerGameEngine(
         }
 
         winnerIds = allWinners.toList()
-        val summaryParts = allWinners.mapNotNull { id ->
+        handWinners = allWinners.mapNotNull { id ->
             val p = players.firstOrNull { it.id == id } ?: return@mapNotNull null
             val amount = winTotals[id] ?: 0
             val handName = evaluations[id]?.category?.viName ?: ""
-            "${p.name} (+$amount chip, $handName)"
+            WinnerInfo(
+                playerId = p.id,
+                playerName = p.name,
+                amountWon = amount,
+                handLabel = handName
+            )
+        }
+        val summaryParts = handWinners.map { w ->
+            "${w.playerName} (+%,d chip, ${w.handLabel})".format(w.amountWon)
         }
         winningSummary = if (summaryParts.size == 1) {
-            "Thắng ván #$handNumber: ${summaryParts.first()}"
+            "Người thắng ván #$handNumber: ${summaryParts.first()}"
         } else {
             "Chia pot ván #$handNumber: ${summaryParts.joinToString(" • ")}"
         }
@@ -662,7 +775,8 @@ class PokerGameEngine(
             stage = GameStage.MATCH_OVER
             val champion = playersWithChips.firstOrNull() ?: players.maxByOrNull { it.chips }
             if (champion != null) {
-                winningSummary = "Nhà vô địch: ${champion.name} với ${champion.chips} chip!"
+                val baseHandInfo = if (winningSummary.isNotBlank()) "$winningSummary • " else ""
+                winningSummary = "${baseHandInfo}Vô địch tạm thời: ${champion.name} (%,d chip)".format(champion.chips)
                 lastEventBanner = winningSummary
             }
         }
@@ -762,8 +876,13 @@ class PokerGameEngine(
             turnRemainingSeconds = turnRemainingSeconds,
             players = playerViews,
             winnerIds = winnerIds,
+            handWinners = if (revealNonFolded) handWinners else emptyList(),
             winningSummary = winningSummary,
             lastEventBanner = lastEventBanner,
+            pendingChipRequests = pendingChipRequests.map { req ->
+                val liveChips = players.firstOrNull { it.id == req.playerId }?.chips ?: req.currentChips
+                req.copy(currentChips = liveChips)
+            },
             selfPlayerId = viewerId
         )
     }

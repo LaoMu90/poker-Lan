@@ -18,6 +18,8 @@ object LanConstants {
     const val TYPE_ACTION = "ACTION"
     const val TYPE_CHAT_SEND = "CHAT_SEND"
     const val TYPE_CHAT_MSG = "CHAT_MSG"
+    const val TYPE_CHIP_REQ = "CHIP_REQ"
+    const val TYPE_CHIP_NOTICE = "CHIP_NOTICE"
     const val TYPE_ROOM_CLOSED = "ROOM_CLOSED"
     const val TYPE_PING = "PING"
     const val TYPE_PONG = "PONG"
@@ -37,6 +39,7 @@ data class WireMessage(
     val action: String? = null,
     val amount: Int? = null,
     val text: String? = null,
+    val approved: Boolean? = null,
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val snapshot: TableSnapshot? = null,

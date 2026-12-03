@@ -176,6 +176,41 @@ class PokerLanServer(
         }
     }
 
+    suspend fun hostAddChipsDirect(amount: Int): String? = stateMutex.withLock {
+        val res = engine.hostAddChipsDirect(hostPlayerId, amount)
+        if (!res.accepted) return@withLock res.errorMessage
+        res.systemAnnouncement?.let { appendSystemMessageLocked(it) }
+        broadcastSnapshotsLocked()
+        null
+    }
+
+    suspend fun hostResolveChipRequest(requestId: String, approved: Boolean): String? =
+        stateMutex.withLock {
+            val decision = engine.resolveChipRequest(requestId, approved)
+            if (!decision.accepted) return@withLock decision.errorMessage
+            decision.systemAnnouncement?.let { appendSystemMessageLocked(it) }
+            broadcastSnapshotsLocked()
+            val req = decision.request
+            if (req != null) {
+                val noticeText = if (approved) {
+                    "Chủ phòng đã đồng ý! Bạn được cộng +%,d chip.".format(req.amount)
+                } else {
+                    "Chủ phòng đã từ chối yêu cầu thêm %,d chip của bạn.".format(req.amount)
+                }
+                clients[req.playerId]?.sendLine(
+                    ProtocolJson.encodeWire(
+                        WireMessage(
+                            type = LanConstants.TYPE_CHIP_NOTICE,
+                            approved = approved,
+                            amount = req.amount,
+                            text = noticeText
+                        )
+                    )
+                )
+            }
+            null
+        }
+
     fun stop() {
         if (!running) return
         running = false
@@ -344,6 +379,28 @@ class PokerLanServer(
                             isSystem = false
                         )
                     )
+                }
+            }
+
+            LanConstants.TYPE_CHIP_REQ -> {
+                val amount = msg.amount ?: return
+                val note = msg.text.orEmpty()
+                stateMutex.withLock {
+                    val res = engine.submitChipRequest(playerId, amount, note)
+                    if (res.accepted) {
+                        res.systemAnnouncement?.let { appendSystemMessageLocked(it) }
+                        broadcastSnapshotsLocked()
+                    } else {
+                        clients[playerId]?.sendLine(
+                            ProtocolJson.encodeWire(
+                                WireMessage(
+                                    type = LanConstants.TYPE_CHIP_NOTICE,
+                                    approved = false,
+                                    text = res.errorMessage ?: "Yêu cầu thêm chip không hợp lệ."
+                                )
+                            )
+                        )
+                    }
                 }
             }
 

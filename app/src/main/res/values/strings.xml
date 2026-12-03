@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">LAN Poker</string>
+    <string name="app_name">Cafe Poker</string>
     <string name="hero_subtitle">Texas Hold\'em qua mạng Wi-Fi nội bộ</string>
     <string name="btn_create_room">Tạo phòng mới</string>
     <string name="btn_join_room">Tìm &amp; Vào phòng</string>

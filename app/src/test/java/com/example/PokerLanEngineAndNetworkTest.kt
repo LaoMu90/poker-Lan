@@ -128,15 +128,45 @@ class PokerLanEngineAndNetworkTest {
             assertTrue(lateRes is JoinRoomResult.Failure)
             assertEquals(LanConstants.ERR_ROOM_LOCKED, (lateRes as JoinRoomResult.Failure).code)
 
-            // 5. Active player can perform a valid betting action over LAN
+            // 5. Active player folds -> BOTH winner and loser receive handWinners & winningSummary
             val activeId = server.hostSnapshot.value?.activePlayerId
             if (activeId == server.hostPlayerId) {
-                assertEquals(null, server.hostAction(PlayerActionType.CALL))
+                assertEquals(null, server.hostAction(PlayerActionType.FOLD))
             } else {
-                clientOk.sendAction(PlayerActionType.CALL)
+                clientOk.sendAction(PlayerActionType.FOLD)
             }
             delay(150)
-            assertTrue((server.hostSnapshot.value?.pot ?: 0) >= config.bigBlind * 2)
+            val hostSnapEnd = server.hostSnapshot.value!!
+            val clientSnapEnd = clientOk.snapshot.value!!
+            assertEquals(GameStage.SHOWDOWN, hostSnapEnd.gameStage)
+            assertEquals(GameStage.SHOWDOWN, clientSnapEnd.gameStage)
+            assertEquals(1, hostSnapEnd.handWinners.size)
+            assertEquals(1, clientSnapEnd.handWinners.size)
+            assertEquals(hostSnapEnd.handWinners.first().playerName, clientSnapEnd.handWinners.first().playerName)
+            assertTrue(clientSnapEnd.winningSummary.isNotBlank())
+
+            // 6. Client requests extra chips while still having chips -> Host approves
+            val chipsBeforeApprove = clientOk.snapshot.value!!.selfPlayer!!.chips
+            clientOk.sendChipRequest(1500, "Mua thêm chip")
+            delay(150)
+            val pendingReq = server.hostSnapshot.value!!.pendingChipRequests.firstOrNull()
+            assertTrue(pendingReq != null && pendingReq.amount == 1500)
+            assertEquals(null, server.hostResolveChipRequest(pendingReq!!.id, approved = true))
+            delay(150)
+            assertEquals(chipsBeforeApprove + 1500, clientOk.snapshot.value!!.selfPlayer!!.chips)
+            assertTrue(clientOk.noticeMessage.value?.contains("đồng ý") == true)
+            assertTrue(server.hostSnapshot.value!!.pendingChipRequests.isEmpty())
+
+            // 7. Client requests extra chips -> Host rejects -> chips stay unchanged
+            clientOk.clearNotice()
+            val chipsBeforeReject = clientOk.snapshot.value!!.selfPlayer!!.chips
+            clientOk.sendChipRequest(5000, "Xin thêm")
+            delay(150)
+            val pendingReq2 = server.hostSnapshot.value!!.pendingChipRequests.first()
+            assertEquals(null, server.hostResolveChipRequest(pendingReq2.id, approved = false))
+            delay(150)
+            assertEquals(chipsBeforeReject, clientOk.snapshot.value!!.selfPlayer!!.chips)
+            assertTrue(clientOk.noticeMessage.value?.contains("từ chối") == true)
         } finally {
             clientWrongPass.disconnect()
             clientOk.disconnect()

@@ -284,6 +284,34 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun requestOrAddChips(amount: Int, note: String = "") {
+        val server = lanServer
+        val client = lanClient
+        if (server != null) {
+            viewModelScope.launch {
+                val err = server.hostAddChipsDirect(amount)
+                if (err != null) {
+                    _uiState.update { it.copy(errorMessage = err) }
+                } else {
+                    showInfo("Đã cộng thêm +%,d chip vào tài khoản của bạn.".format(amount))
+                }
+            }
+        } else if (client != null) {
+            client.sendChipRequest(amount, note)
+            showInfo("Đã gửi yêu cầu thêm %,d chip — đang chờ chủ phòng duyệt.".format(amount))
+        }
+    }
+
+    fun resolveChipRequest(requestId: String, approved: Boolean) {
+        val server = lanServer ?: return
+        viewModelScope.launch {
+            val err = server.hostResolveChipRequest(requestId, approved)
+            if (err != null) {
+                _uiState.update { it.copy(errorMessage = err) }
+            }
+        }
+    }
+
     fun setChatOpen(open: Boolean) {
         _uiState.update {
             it.copy(
@@ -352,6 +380,14 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
                 client.chatMessages.collect { messages ->
                     val myId = _uiState.value.snapshot?.selfPlayerId.orEmpty()
                     applyChatUpdate(messages, myId)
+                }
+            }
+            launch {
+                client.noticeMessage.collect { notice ->
+                    if (notice != null) {
+                        showInfo(notice)
+                        client.clearNotice()
+                    }
                 }
             }
             launch {

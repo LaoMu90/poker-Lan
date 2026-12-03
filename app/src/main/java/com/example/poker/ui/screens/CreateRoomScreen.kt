@@ -94,7 +94,7 @@ fun CreateRoomScreen(
     var playerName by rememberSaveable(initialPlayerName) {
         mutableStateOf(initialPlayerName.ifBlank { "Chủ Bàn" })
     }
-    var roomName by rememberSaveable { mutableStateOf("Bàn Poker LAN") }
+    var roomName by rememberSaveable { mutableStateOf("Cafe Poker #1") }
     var password by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var chipsText by rememberSaveable { mutableStateOf("2000") }

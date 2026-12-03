@@ -46,6 +46,13 @@ class PokerLanClient {
     private val _disconnectReason = MutableStateFlow<String?>(null)
     val disconnectReason: StateFlow<String?> = _disconnectReason.asStateFlow()
 
+    private val _noticeMessage = MutableStateFlow<String?>(null)
+    val noticeMessage: StateFlow<String?> = _noticeMessage.asStateFlow()
+
+    fun clearNotice() {
+        _noticeMessage.value = null
+    }
+
     suspend fun connect(
         hostIp: String,
         port: Int,
@@ -132,6 +139,19 @@ class PokerLanClient {
         }
     }
 
+    fun sendChipRequest(amount: Int, note: String = "") {
+        if (amount < 10) return
+        scope.launch {
+            sendWire(
+                WireMessage(
+                    type = LanConstants.TYPE_CHIP_REQ,
+                    amount = amount,
+                    text = note.trim().take(80)
+                )
+            )
+        }
+    }
+
     fun disconnect() {
         connected = false
         runCatching { socket?.close() }
@@ -168,6 +188,10 @@ class PokerLanClient {
                             val updated = (_chatMessages.value + chat).takeLast(150)
                             _chatMessages.value = updated
                         }
+                    }
+
+                    LanConstants.TYPE_CHIP_NOTICE -> {
+                        msg.text?.let { _noticeMessage.value = it }
                     }
 
                     LanConstants.TYPE_ROOM_CLOSED -> {

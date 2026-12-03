@@ -61,9 +61,9 @@ fun LanPokerApp(
         }
     }
 
-    // Show disconnect / general error toast on Home screen
+    // Show disconnect / table error toast
     LaunchedEffect(uiState.screen, uiState.errorMessage) {
-        if (uiState.screen == AppScreen.HOME && uiState.errorMessage != null) {
+        if ((uiState.screen == AppScreen.HOME || uiState.screen == AppScreen.TABLE) && uiState.errorMessage != null) {
             snackbarHostState.showSnackbar(uiState.errorMessage!!)
             viewModel.clearError()
         }
@@ -144,6 +144,9 @@ fun LanPokerApp(
                         onAction = viewModel::sendAction,
                         onDealNextHand = viewModel::dealNextHand,
                         onResetMatch = viewModel::resetMatch,
+                        onRequestOrAddChips = viewModel::requestOrAddChips,
+                        onApproveChipRequest = { id -> viewModel.resolveChipRequest(id, approved = true) },
+                        onRejectChipRequest = { id -> viewModel.resolveChipRequest(id, approved = false) },
                         onOpenChat = { viewModel.setChatOpen(true) },
                         onLeaveOrClose = viewModel::leaveOrCloseRoom
                     )

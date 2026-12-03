@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "LAN Poker"
+rootProject.name = "Cafe Poker"
 
 include(":app")
