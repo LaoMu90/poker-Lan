@@ -240,7 +240,7 @@ fun SamLocTableScreen(
                 else snapshot.lastEventBanner to MaterialTheme.colorScheme.onSurfaceVariant
             }
         }
-        isEndingWithOnlyTwos -> "Không được đánh lá 2 cuối cùng (Thối 2)!" to CrimsonBet
+        isEndingWithOnlyTwos -> "Không được đánh lá 2 cuối cùng!" to CrimsonBet
         selectedCombo == null -> "Bộ bài không hợp lệ (chọn Lẻ, Đôi, Sám, Sảnh 3+, Tứ quý)" to CrimsonBet
         tableCombo != null && !SamLocEvaluator.canBeat(selectedCombo, tableCombo) ->
             "${selectedCombo.label} chưa chặn được ${tableCombo.label}" to AmberTimer

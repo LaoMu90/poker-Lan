@@ -18,6 +18,7 @@ data class OnlineRoomListing(
     val locked: Boolean,
     val status: String,
     val createdAtMs: Long,
+    val updatedAtMs: Long = createdAtMs,
     val gameType: String = GameType.POKER.name,
     val samBetPerCard: Int = 50
 ) {
@@ -32,7 +33,8 @@ data class OnlineRoomDocument(
     val passwordHash: String,
     val status: String,
     val memberUids: List<String>,
-    val snapshot: TableSnapshot
+    val snapshot: TableSnapshot,
+    val updatedAtMs: Long = 0L
 )
 
 data class OnlineCommand(

@@ -157,10 +157,13 @@ export class OnlineFirebaseService {
     return onSnapshot(
       q,
       (snap) => {
+        const now = Date.now();
         const list = snap.docs
           .map((d) => {
             const data = d.data({ serverTimestamps: "estimate" });
             if (!data.roomName || !data.hostUid) return null;
+            const createdAtMs = readTimestampMs(d, "createdAt");
+            const updatedAtMs = readTimestampMs(d, "updatedAt") || createdAtMs;
             return {
               roomId: d.id,
               roomName: String(data.roomName),
@@ -175,10 +178,15 @@ export class OnlineFirebaseService {
               passwordRequired: Boolean(data.passwordRequired),
               locked: Boolean(data.locked),
               status: String(data.status || "OPEN"),
-              createdAtMs: readTimestampMs(d, "createdAt")
+              createdAtMs,
+              updatedAtMs
             };
           })
-          .filter(Boolean)
+          .filter((item) => {
+            if (!item) return false;
+            const refTime = item.updatedAtMs || item.createdAtMs;
+            return !refTime || now - refTime <= ROOM_INACTIVITY_TIMEOUT_MS;
+          })
           .sort((a, b) => b.createdAtMs - a.createdAtMs);
         onData(list);
       },
@@ -282,13 +290,17 @@ export class OnlineFirebaseService {
     await updateDoc(this.roomRef(roomId), updates);
   }
 
-  async closeRoom(roomId) {
+  async closeRoom(roomId, reason = "") {
     this.requireUid();
-    await updateDoc(this.roomRef(roomId), {
+    const payload = {
       status: "CLOSED",
       locked: true,
       updatedAt: serverTimestamp()
-    });
+    };
+    if (reason && String(reason).trim()) {
+      payload.lastEventBanner = String(reason).trim().slice(0, 400);
+    }
+    await updateDoc(this.roomRef(roomId), payload);
   }
 
   async writePrivateHand(roomId, playerUid, handNumber, cards) {
@@ -591,6 +603,9 @@ export class OnlineFirebaseService {
           }))
       : [];
 
+    const createdAtMs = readTimestampMs(d, "createdAt");
+    const updatedAtMs = readTimestampMs(d, "updatedAt") || createdAtMs;
+
     return {
       roomId: d.id,
       hostUid: String(data.hostUid),
@@ -599,6 +614,7 @@ export class OnlineFirebaseService {
       passwordHash: String(data.passwordHash || ""),
       status: String(data.status || "OPEN"),
       memberUids: Array.isArray(data.memberUids) ? data.memberUids.map(String) : [],
+      updatedAtMs,
       snapshot: {
         roomId: d.id,
         roomName: String(data.roomName || "Cafe Poker"),
@@ -635,3 +651,7 @@ export class OnlineFirebaseService {
     };
   }
 }
+
+export const ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
+export const INACTIVITY_CLOSE_REASON =
+  "Bàn chơi đã tự động giải tán do quá 5 phút không phát sinh hoạt động.";

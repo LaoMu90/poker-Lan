@@ -486,10 +486,10 @@ export class SamLocGameEngine {
       };
     }
 
-    // Rule: Thối 2 — cannot finish the hand with a 2
+    // Rule: Cannot finish the hand with 2(s) as the last card(s)
     const remaining = player.hand.filter((c) => !unique.includes(c));
-    if (remaining.length === 0 && unique.some((c) => c[0] === "2")) {
-      return { accepted: false, errorMessage: "Không được đánh lá 2 cuối cùng (Thối 2)!" };
+    if (remaining.length === 0 && unique.every((c) => c[0] === "2")) {
+      return { accepted: false, errorMessage: "Không được đánh lá 2 cuối cùng!" };
     }
 
     // Check Tứ quý chặt 2 instant penalty (+10x betPerCard)
@@ -599,14 +599,16 @@ export class SamLocGameEngine {
     if (this.currentCombo && this.lastPlayPlayerId !== p.id) {
       return this._handlePassInternal(p, true);
     }
-    // Opening new trick: auto-play smallest valid card (avoid last 2 if possible)
+    // Opening new trick: auto-play smallest non-2 card if available
     const sorted = sortSamCardCodes(p.hand);
-    const chosen = sorted.find((c) => !(sorted.length === 1 && c[0] === "2")) || sorted[0];
+    const chosen = sorted.find((c) => c[0] !== "2") || sorted[0];
     if (!chosen) return null;
-    if (sorted.length === 1 && chosen[0] === "2") {
-      p.hand = [];
-      this._settleNormalWin(p, false);
-      return { accepted: true, systemAnnouncement: this.winningSummary };
+    if (sorted.every((c) => c[0] === "2")) {
+      const other = this.players.find((pl) => pl.id !== p.id && !pl.eliminated && pl.connected);
+      if (other) {
+        this._settleNormalWin(other, false);
+        return { accepted: true, systemAnnouncement: this.winningSummary };
+      }
     }
     return this._handlePlayInternal(p, [chosen]);
   }
@@ -657,18 +659,16 @@ export class SamLocGameEngine {
       } else {
         const cardsLeft = p.hand.length;
         const isCong = !p.playedAnyCard && cardsLeft === 10;
-        const twosCount = p.hand.filter((c) => c[0] === "2").length;
         const freq = new Map();
         p.hand.forEach((c) => freq.set(c[0], (freq.get(c[0]) || 0) + 1));
         const quadsCount = [...freq.values()].filter((v) => v === 4).length;
         const baseMult = isCong ? 15 : cardsLeft;
-        const extraMult = twosCount * 10 + quadsCount * 10;
+        const extraMult = quadsCount * 10;
         due = bet * (baseMult + extraMult);
 
         const parts = [];
         if (isCong) parts.push("Cóng x15");
         else parts.push(`Còn ${cardsLeft} lá`);
-        if (twosCount > 0) parts.push(`Thối ${twosCount} Heo`);
         if (quadsCount > 0) parts.push(`Thối ${quadsCount} Tứ quý`);
         label = parts.join(" • ");
       }

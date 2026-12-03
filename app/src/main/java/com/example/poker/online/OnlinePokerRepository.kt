@@ -20,6 +20,12 @@ class OnlinePokerRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth
 ) {
+    companion object {
+        const val ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L
+        const val INACTIVITY_CLOSE_REASON =
+            "Bàn chơi đã tự động giải tán do quá 5 phút không phát sinh hoạt động."
+    }
+
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("Chưa đăng nhập tài khoản Google.")
 
@@ -42,8 +48,13 @@ class OnlinePokerRepository(
             .whereEqualTo("status", "OPEN")
             .snapshots()
             .map { querySnapshot ->
+                val now = System.currentTimeMillis()
                 querySnapshot.documents
                     .mapNotNull { doc -> parseRoomListing(doc) }
+                    .filter { listing ->
+                        val refTime = if (listing.updatedAtMs > 0L) listing.updatedAtMs else listing.createdAtMs
+                        refTime <= 0L || (now - refTime) <= ROOM_INACTIVITY_TIMEOUT_MS
+                    }
                     .sortedByDescending { it.createdAtMs }
             }
     }
@@ -181,17 +192,19 @@ class OnlinePokerRepository(
         }
     }
 
-    suspend fun closeRoom(roomId: String): Result<Unit> {
+    suspend fun closeRoom(roomId: String, reason: String? = null): Result<Unit> {
         val path = "online_rooms/$roomId"
         return try {
             requireUserId()
-            roomDoc(roomId).update(
-                mapOf(
-                    "status" to "CLOSED",
-                    "locked" to true,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = hashMapOf<String, Any>(
+                "status" to "CLOSED",
+                "locked" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!reason.isNullOrBlank()) {
+                payload["lastEventBanner"] = reason.take(400)
+            }
+            roomDoc(roomId).update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -466,6 +479,8 @@ class OnlinePokerRepository(
         val hostName = doc.getString("hostName") ?: "Chủ Bàn"
         val createdAtMs = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             ?.toDate()?.time ?: 0L
+        val updatedAtMs = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.toDate()?.time ?: createdAtMs
         return OnlineRoomListing(
             roomId = doc.id,
             roomName = roomName,
@@ -479,6 +494,7 @@ class OnlinePokerRepository(
             locked = doc.getBoolean("locked") ?: false,
             status = doc.getString("status") ?: "OPEN",
             createdAtMs = createdAtMs,
+            updatedAtMs = updatedAtMs,
             gameType = doc.getString("gameType") ?: "POKER",
             samBetPerCard = (doc.get("samBetPerCard") as? Number)?.toInt() ?: 50
         )
@@ -591,6 +607,10 @@ class OnlinePokerRepository(
             samCanBaoSam = doc.getBoolean("samCanBaoSam") ?: false
         )
 
+        val createdAtMs = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.toDate()?.time ?: 0L
+        val updatedAtMs = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.toDate()?.time ?: createdAtMs
         return OnlineRoomDocument(
             roomId = doc.id,
             hostUid = hostUid,
@@ -599,7 +619,8 @@ class OnlinePokerRepository(
             passwordHash = passwordHash,
             status = status,
             memberUids = memberUids,
-            snapshot = snapshot
+            snapshot = snapshot,
+            updatedAtMs = updatedAtMs
         )
     }
 

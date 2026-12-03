@@ -84,11 +84,18 @@ class OnlinePokerViewModel(
     private var initialMessagesLoaded = false
 
     private var openRoomsJob: Job? = null
+    private var openRoomsPruneJob: Job? = null
     private var hostCommandsJob: Job? = null
     private var hostTimerJob: Job? = null
     private var clientSyncJob: Job? = null
     private var messagesJob: Job? = null
     private var chatToastJob: Job? = null
+    private var lastPlayActivityMs: Long = 0L
+    private var isAutoDisbanding: Boolean = false
+
+    private fun markPlayActivity() {
+        lastPlayActivityMs = System.currentTimeMillis()
+    }
 
     init {
         viewModelScope.launch {
@@ -117,6 +124,20 @@ class OnlinePokerViewModel(
                         it.copy(openRooms = rooms, isLoadingRooms = false)
                     }
                 }
+        }
+        openRoomsPruneJob?.cancel()
+        openRoomsPruneJob = viewModelScope.launch {
+            while (isActive) {
+                delay(30_000L)
+                val now = System.currentTimeMillis()
+                _uiState.update { state ->
+                    val fresh = state.openRooms.filter { listing ->
+                        val refTime = if (listing.updatedAtMs > 0L) listing.updatedAtMs else listing.createdAtMs
+                        refTime <= 0L || (now - refTime) <= OnlinePokerRepository.ROOM_INACTIVITY_TIMEOUT_MS
+                    }
+                    if (fresh.size == state.openRooms.size) state else state.copy(openRooms = fresh)
+                }
+            }
         }
     }
 
@@ -211,6 +232,8 @@ class OnlinePokerViewModel(
                     currentMemberUids = members
                     lastSyncedHandNumber = 0
                     processedCommandIds.clear()
+                    isAutoDisbanding = false
+                    markPlayActivity()
 
                     val hostView = engine.buildSnapshotForPlayer(currentUserId, "ONLINE", 0)
                     _uiState.update {
@@ -278,6 +301,18 @@ class OnlinePokerViewModel(
             if (roomDoc.status == "CLOSED") {
                 _uiState.update {
                     it.copy(isBusy = false, errorMessage = "Phòng này đã đóng.")
+                }
+                return@launch
+            }
+            if (roomDoc.status == "OPEN" &&
+                roomDoc.updatedAtMs > 0L &&
+                (System.currentTimeMillis() - roomDoc.updatedAtMs) > OnlinePokerRepository.ROOM_INACTIVITY_TIMEOUT_MS
+            ) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = "Phòng này đã tự giải tán do quá 5 phút không hoạt động."
+                    )
                 }
                 return@launch
             }
@@ -458,6 +493,9 @@ class OnlinePokerViewModel(
                 }
             }
             if (accepted) {
+                if (cmd.commandType == "JOIN" || cmd.commandType == "ACTION" || cmd.commandType == "CHIP_REQ") {
+                    markPlayActivity()
+                }
                 syncHostStateLocked(roomId, forcePrivateHands = forcePrivateSync)
             }
         }
@@ -478,8 +516,18 @@ class OnlinePokerViewModel(
             while (isActive) {
                 delay(1000L)
                 var timeoutAnnouncement: String? = null
+                var shouldAutoDisband = false
                 engineMutex.withLock {
                     val engine = hostEngine ?: return@withLock
+                    val idleMs = System.currentTimeMillis() - lastPlayActivityMs
+                    if (lastPlayActivityMs > 0L &&
+                        idleMs >= OnlinePokerRepository.ROOM_INACTIVITY_TIMEOUT_MS &&
+                        !isAutoDisbanding
+                    ) {
+                        isAutoDisbanding = true
+                        shouldAutoDisband = true
+                        return@withLock
+                    }
                     if (engine.isActivePlayStage()) {
                         val res = engine.onTimerTick()
                         val hostView = engine.buildSnapshotForPlayer(currentUserId, "ONLINE", 0)
@@ -502,10 +550,37 @@ class OnlinePokerViewModel(
                         }
                     }
                 }
+                if (shouldAutoDisband) {
+                    autoDisbandIdleRoom(roomId)
+                    break
+                }
                 if (!timeoutAnnouncement.isNullOrBlank()) {
                     postSystemMessage(roomId, timeoutAnnouncement!!)
                 }
             }
+        }
+    }
+
+    private suspend fun autoDisbandIdleRoom(roomId: String) {
+        val reason = OnlinePokerRepository.INACTIVITY_CLOSE_REASON
+        withContext(NonCancellable) {
+            postSystemMessage(roomId, reason)
+            repository.closeRoom(roomId, reason)
+        }
+        tearDownRoomSession(notifyRemote = false)
+        _uiState.update {
+            it.copy(
+                screen = OnlineScreen.HUB,
+                isHost = false,
+                isBusy = false,
+                snapshot = null,
+                chatMessages = emptyList(),
+                isChatOpen = false,
+                unreadChatCount = 0,
+                latestChatToast = null,
+                errorMessage = null,
+                infoMessage = reason
+            )
         }
     }
 
@@ -552,13 +627,19 @@ class OnlinePokerViewModel(
                 }
                 .collect { (roomDoc, privateHand) ->
                     if (roomDoc == null || roomDoc.status == "CLOSED") {
+                        val banner = roomDoc?.snapshot?.lastEventBanner.orEmpty()
+                        val closeMsg = if (banner.contains("giải tán", ignoreCase = true)) {
+                            banner
+                        } else {
+                            "Chủ phòng đã đóng bàn chơi Online."
+                        }
                         tearDownRoomSession(notifyRemote = false)
                         _uiState.update {
                             it.copy(
                                 screen = OnlineScreen.HUB,
                                 snapshot = null,
                                 isChatOpen = false,
-                                infoMessage = "Chủ phòng đã đóng bàn chơi Online."
+                                infoMessage = closeMsg
                             )
                         }
                         return@collect
@@ -660,6 +741,7 @@ class OnlinePokerViewModel(
                 val engine = hostEngine ?: return@withLock
                 val res = engine.startGame()
                 if (res.accepted) {
+                    markPlayActivity()
                     announcement = res.systemAnnouncement
                     syncHostStateLocked(roomId, forcePrivateHands = true)
                 } else {
@@ -689,6 +771,7 @@ class OnlinePokerViewModel(
                     val prevHand = engine.handNumber
                     val res = engine.applyAction(currentUserId, action, raiseToAmount, cardCodes)
                     if (res.accepted) {
+                        markPlayActivity()
                         announcement = res.systemAnnouncement
                         val forcePrivate = (engine.handNumber != prevHand) ||
                             (engine.config.gameType == GameType.SAM_LOC && action == PlayerActionType.SAM_PLAY)
@@ -732,6 +815,7 @@ class OnlinePokerViewModel(
                 val engine = hostEngine ?: return@withLock
                 val res = engine.dealNextHand()
                 if (res.accepted) {
+                    markPlayActivity()
                     announcement = res.systemAnnouncement
                     syncHostStateLocked(roomId, forcePrivateHands = true)
                 } else {
@@ -756,6 +840,7 @@ class OnlinePokerViewModel(
                 val engine = hostEngine ?: return@withLock
                 val res = engine.resetMatch()
                 if (res.accepted) {
+                    markPlayActivity()
                     announcement = res.systemAnnouncement
                     syncHostStateLocked(roomId, forcePrivateHands = true)
                 } else {
@@ -780,6 +865,7 @@ class OnlinePokerViewModel(
                     val engine = hostEngine ?: return@withLock
                     val res = engine.hostAddChipsDirect(currentUserId, amount)
                     if (res.accepted) {
+                        markPlayActivity()
                         announcement = res.systemAnnouncement
                         syncHostStateLocked(roomId, forcePrivateHands = false)
                     } else {
@@ -828,6 +914,7 @@ class OnlinePokerViewModel(
                 val engine = hostEngine ?: return@withLock
                 val res = engine.resolveChipRequest(requestId, approved)
                 if (res.accepted) {
+                    markPlayActivity()
                     announcement = res.systemAnnouncement
                     syncHostStateLocked(roomId, forcePrivateHands = false)
                 } else {
@@ -895,6 +982,7 @@ class OnlinePokerViewModel(
 
     suspend fun cleanupBeforeSignOut() {
         openRoomsJob?.cancel()
+        openRoomsPruneJob?.cancel()
         tearDownRoomSession(notifyRemote = true)
     }
 
@@ -914,6 +1002,8 @@ class OnlinePokerViewModel(
         hostEngine = null
         hostPasswordHash = ""
         lastSyncedHandNumber = -1
+        lastPlayActivityMs = 0L
+        isAutoDisbanding = false
         processedCommandIds.clear()
 
         if (notifyRemote && roomId != null) {
@@ -954,6 +1044,7 @@ class OnlinePokerViewModel(
     override fun onCleared() {
         super.onCleared()
         openRoomsJob?.cancel()
+        openRoomsPruneJob?.cancel()
         hostCommandsJob?.cancel()
         hostTimerJob?.cancel()
         clientSyncJob?.cancel()

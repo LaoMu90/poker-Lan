@@ -380,6 +380,25 @@ class PokerViewModel(application: Application) : AndroidViewModel(application) {
                     applyChatUpdate(messages, server.hostPlayerId)
                 }
             }
+            launch {
+                server.autoClosedReason.collect { reason ->
+                    if (reason != null) {
+                        tearDownSessionInternal()
+                        _uiState.update {
+                            it.copy(
+                                screen = AppScreen.HOME,
+                                isHost = false,
+                                snapshot = null,
+                                chatMessages = emptyList(),
+                                isChatOpen = false,
+                                unreadChatCount = 0,
+                                latestChatToast = null,
+                                infoMessage = reason
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

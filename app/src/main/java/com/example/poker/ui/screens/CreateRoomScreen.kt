@@ -572,8 +572,7 @@ fun CreateRoomScreen(
                             )
 
                             Text(
-                                text = "Thối 2/Tứ quý: +%,d • Chặt 2: %,d (x10) • Cóng: %,d (x15) • Báo Sâm: %,d (x20)".format(
-                                    parsedSamBet * 10,
+                                text = "Chặt 2 / Thối Tứ quý: %,d (x10) • Cóng: %,d (x15) • Báo Sâm: %,d (x20)".format(
                                     parsedSamBet * 10,
                                     parsedSamBet * 15,
                                     parsedSamBet * 20

@@ -369,12 +369,12 @@ class SamLocGameEngine(
             )
         }
 
-        // Sâm Lốc rule: Cannot finish your last card(s) with a 2 (Thối 2)
+        // Sâm Lốc rule: Cannot finish your last card(s) with 2(s)
         val remainingCount = player.hand.size - selectedCards.size
         if (remainingCount == 0 && selectedCards.all { it.rank == Rank.TWO }) {
             return EngineActionResult(
                 accepted = false,
-                errorMessage = "Luật Sâm Lốc: Không được đánh lá 2 cuối cùng (Thối 2)!"
+                errorMessage = "Luật Sâm Lốc: Không được đánh lá 2 cuối cùng!"
             )
         }
 
@@ -555,7 +555,7 @@ class SamLocGameEngine(
             )
         }
 
-        // Leading a fresh trick: auto-play lowest valid non-2 card (or lowest card if only 2s)
+        // Leading a fresh trick: auto-play lowest non-2 card (or lowest card if only 2s remain)
         val nonTwo = player.hand.firstOrNull { it.rank != Rank.TWO }
         val cardToPlay = nonTwo ?: player.hand.firstOrNull()
         if (cardToPlay == null) {
@@ -563,11 +563,11 @@ class SamLocGameEngine(
             return EngineActionResult(accepted = true, systemAnnouncement = winningSummary)
         }
 
-        // If player ONLY holds 2s and playing this last 2 would violate Thối 2, settle Thối 2 loss!
-        if (player.hand.size == 1 && cardToPlay.rank == Rank.TWO) {
+        // If player ONLY holds 2(s) and cannot finish with 2, settle loss
+        if (player.hand.all { it.rank == Rank.TWO }) {
             val other = players.firstOrNull { it.id != player.id && !it.isEliminated && it.isConnected }
             if (other != null) {
-                settleNormalWin(other, customReason = "${player.name} thối 2 cuối")
+                settleNormalWin(other, customReason = "${player.name} còn lá 2 cuối cùng")
                 return EngineActionResult(accepted = true, systemAnnouncement = winningSummary)
             }
         }
@@ -592,11 +592,10 @@ class SamLocGameEngine(
             if (p.id == winner.id || p.isEliminated) continue
             val remaining = p.hand.size
             val isCong = remaining == 10
-            val twosCount = p.hand.count { it.rank == Rank.TWO }
             val quadsCount = p.hand.groupBy { it.rank }.values.count { it.size == 4 }
 
             val basePenaltyCards = if (isCong) 15 else remaining
-            val extraPenaltyCards = twosCount * 5 + quadsCount * 10
+            val extraPenaltyCards = quadsCount * 10
             val rawOwed = (basePenaltyCards + extraPenaltyCards) * betPerCard
             val actualPaid = rawOwed.coerceAtMost(p.chips)
 
@@ -604,7 +603,6 @@ class SamLocGameEngine(
             totalWon += actualPaid
             val tag = buildString {
                 if (isCong) append("Cóng (-15 lá)") else append("Còn $remaining lá")
-                if (twosCount > 0) append(", thối ${twosCount} heo")
                 if (quadsCount > 0) append(", thối tứ quý")
             }
             p.lastActionLabel = "$tag • -%,d".format(actualPaid)

@@ -84,11 +84,27 @@ class PokerLanServer(
     private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
 
+    companion object {
+        const val ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L
+        const val INACTIVITY_CLOSE_REASON =
+            "Bàn chơi đã tự động giải tán do quá 5 phút không phát sinh hoạt động."
+    }
+
     private val _serverError = MutableStateFlow<String?>(null)
     val serverError: StateFlow<String?> = _serverError.asStateFlow()
 
+    private val _autoClosedReason = MutableStateFlow<String?>(null)
+    val autoClosedReason: StateFlow<String?> = _autoClosedReason.asStateFlow()
+
     @Volatile
     private var running = false
+
+    @Volatile
+    private var lastPlayActivityMs: Long = System.currentTimeMillis()
+
+    private fun markPlayActivity() {
+        lastPlayActivityMs = System.currentTimeMillis()
+    }
 
     suspend fun start(): Result<Int> {
         return runCatching {
@@ -107,6 +123,7 @@ class PokerLanServer(
             boundPort = socket.localPort
             hostIp = NetworkUtils.getLocalLanIpAddress()
             running = true
+            markPlayActivity()
 
             stateMutex.withLock {
                 engine.addPlayer(hostPlayerId, hostDisplayName, isHost = true)
@@ -129,6 +146,7 @@ class PokerLanServer(
         if (!result.accepted) {
             return@withLock result.errorMessage
         }
+        markPlayActivity()
         result.systemAnnouncement?.let { appendSystemMessageLocked(it) }
         broadcastSnapshotsLocked()
         null
@@ -137,6 +155,7 @@ class PokerLanServer(
     suspend fun hostDealNextHand(): String? = stateMutex.withLock {
         val result = engine.dealNextHand()
         if (!result.accepted) return@withLock result.errorMessage
+        markPlayActivity()
         result.systemAnnouncement?.let { appendSystemMessageLocked(it) }
         broadcastSnapshotsLocked()
         null
@@ -145,6 +164,7 @@ class PokerLanServer(
     suspend fun hostResetMatch(): String? = stateMutex.withLock {
         val result = engine.resetMatch()
         if (!result.accepted) return@withLock result.errorMessage
+        markPlayActivity()
         result.systemAnnouncement?.let { appendSystemMessageLocked(it) }
         broadcastSnapshotsLocked()
         null
@@ -158,6 +178,7 @@ class PokerLanServer(
         stateMutex.withLock {
             val result = engine.applyAction(hostPlayerId, action, raiseToAmount, cardCodes)
             if (!result.accepted) return@withLock result.errorMessage
+            markPlayActivity()
             result.systemAnnouncement?.let { appendSystemMessageLocked(it) }
             broadcastSnapshotsLocked()
             null
@@ -184,6 +205,7 @@ class PokerLanServer(
     suspend fun hostAddChipsDirect(amount: Int): String? = stateMutex.withLock {
         val res = engine.hostAddChipsDirect(hostPlayerId, amount)
         if (!res.accepted) return@withLock res.errorMessage
+        markPlayActivity()
         res.systemAnnouncement?.let { appendSystemMessageLocked(it) }
         broadcastSnapshotsLocked()
         null
@@ -193,6 +215,7 @@ class PokerLanServer(
         stateMutex.withLock {
             val decision = engine.resolveChipRequest(requestId, approved)
             if (!decision.accepted) return@withLock decision.errorMessage
+            markPlayActivity()
             decision.systemAnnouncement?.let { appendSystemMessageLocked(it) }
             broadcastSnapshotsLocked()
             val req = decision.request
@@ -216,13 +239,13 @@ class PokerLanServer(
             null
         }
 
-    fun stop() {
+    fun stop(closeReason: String = "Chủ phòng đã đóng bàn chơi.") {
         if (!running) return
         running = false
         val closeMsg = ProtocolJson.encodeWire(
             WireMessage(
                 type = LanConstants.TYPE_ROOM_CLOSED,
-                errorMessage = "Chủ phòng đã đóng bàn chơi."
+                errorMessage = closeReason
             )
         )
         clients.values.forEach { peer ->
@@ -312,6 +335,7 @@ class PokerLanServer(
                 )
                 peer.sendLine(joinOk)
 
+                markPlayActivity()
                 addRes.systemAnnouncement?.let { appendSystemMessageLocked(it) }
                 broadcastSnapshotsLocked()
                 Triple(true, null, null)
@@ -363,6 +387,7 @@ class PokerLanServer(
                 stateMutex.withLock {
                     val res = engine.applyAction(playerId, actionType, msg.amount, msg.cards.orEmpty())
                     if (res.accepted) {
+                        markPlayActivity()
                         res.systemAnnouncement?.let { appendSystemMessageLocked(it) }
                         broadcastSnapshotsLocked()
                     } else if (!res.errorMessage.isNullOrBlank()) {
@@ -403,6 +428,7 @@ class PokerLanServer(
                 stateMutex.withLock {
                     val res = engine.submitChipRequest(playerId, amount, note)
                     if (res.accepted) {
+                        markPlayActivity()
                         res.systemAnnouncement?.let { appendSystemMessageLocked(it) }
                         broadcastSnapshotsLocked()
                     } else {
@@ -430,6 +456,11 @@ class PokerLanServer(
     private suspend fun turnTimerLoop() {
         while (running && scope.isActive) {
             delay(1_000L)
+            if (System.currentTimeMillis() - lastPlayActivityMs >= ROOM_INACTIVITY_TIMEOUT_MS) {
+                _autoClosedReason.value = INACTIVITY_CLOSE_REASON
+                stop(INACTIVITY_CLOSE_REASON)
+                return
+            }
             stateMutex.withLock {
                 if (engine.isActivePlayStage()) {
                     val tickRes = engine.onTimerTick()

@@ -1,6 +1,12 @@
 import { PokerGameEngine, STAGE_LABELS, formatChips, parseCardCode } from "./engine.js";
 import { SamLocGameEngine, evaluateSamCombo, canBeatSamCombo, sortSamCardCodes } from "./sam-engine.js";
-import { OnlineFirebaseService, generateRoomCode, sha256Hex } from "./firestore-sync.js";
+import {
+  OnlineFirebaseService,
+  generateRoomCode,
+  sha256Hex,
+  ROOM_INACTIVITY_TIMEOUT_MS,
+  INACTIVITY_CLOSE_REASON
+} from "./firestore-sync.js";
 
 const PLAYER_NAME_KEY = "cafe_poker_web_player_name_v1";
 const ACCESS_GATE_KEY = "cafe_poker_web_access_unlocked_v1";
@@ -79,6 +85,9 @@ class CafePokerWebApp {
     this.unsubPrivateHand = null;
     this.unsubMessages = null;
     this.hostTimerInterval = null;
+    this.openRoomsPruneInterval = null;
+    this.lastPlayActivityMs = 0;
+    this.isAutoDisbanding = false;
     this.toastTimer = null;
     this.chatToastTimer = null;
     this.latestClientRoomDoc = null;
@@ -92,6 +101,10 @@ class CafePokerWebApp {
     this.lastSamCenterWidth = 0;
 
     this.init();
+  }
+
+  markPlayActivity() {
+    this.lastPlayActivityMs = Date.now();
   }
 
   async init() {
@@ -108,6 +121,8 @@ class CafePokerWebApp {
         this.tearDownSession(false);
         this.unsubOpenRooms?.();
         this.unsubOpenRooms = null;
+        clearInterval(this.openRoomsPruneInterval);
+        this.openRoomsPruneInterval = null;
         this.state.screen = "AUTH";
         this.state.openRooms = [];
         this.render();
@@ -397,6 +412,7 @@ class CafePokerWebApp {
 
   startObservingOpenRooms() {
     this.unsubOpenRooms?.();
+    clearInterval(this.openRoomsPruneInterval);
     this.state.isLoadingRooms = true;
     this.unsubOpenRooms = this.service.observeOpenRooms(
       (rooms) => {
@@ -410,6 +426,18 @@ class CafePokerWebApp {
         this.render();
       }
     );
+    this.openRoomsPruneInterval = setInterval(() => {
+      if (this.state.openRooms.length === 0) return;
+      const now = Date.now();
+      const fresh = this.state.openRooms.filter((r) => {
+        const refTime = r.updatedAtMs || r.createdAtMs;
+        return !refTime || now - refTime <= ROOM_INACTIVITY_TIMEOUT_MS;
+      });
+      if (fresh.length !== this.state.openRooms.length) {
+        this.state.openRooms = fresh;
+        if (this.state.screen === "HUB") this.render();
+      }
+    }, 30000);
   }
 
   async handleGateSubmit(rawPwd) {
@@ -453,6 +481,8 @@ class CafePokerWebApp {
     await this.tearDownSession(true);
     this.unsubOpenRooms?.();
     this.unsubOpenRooms = null;
+    clearInterval(this.openRoomsPruneInterval);
+    this.openRoomsPruneInterval = null;
     await this.service.signOutUser();
   }
 
@@ -518,6 +548,8 @@ class CafePokerWebApp {
       this.currentMemberUids = members;
       this.lastSyncedHandNumber = 0;
       this.processedCmdIds.clear();
+      this.isAutoDisbanding = false;
+      this.markPlayActivity();
       this.state.samSelectedCards = new Set();
 
       this.state.isHost = true;
@@ -567,6 +599,13 @@ class CafePokerWebApp {
       }
       if (roomDoc.status === "CLOSED") {
         throw new Error("Phòng này đã đóng.");
+      }
+      if (
+        roomDoc.status === "OPEN" &&
+        roomDoc.updatedAtMs > 0 &&
+        Date.now() - roomDoc.updatedAtMs > ROOM_INACTIVITY_TIMEOUT_MS
+      ) {
+        throw new Error("Phòng này đã tự giải tán do quá 5 phút không hoạt động.");
       }
       if (roomDoc.snapshot.isLocked || roomDoc.status !== "OPEN") {
         throw new Error("Phòng đã khóa vì ván đấu đang diễn ra.");
@@ -698,6 +737,9 @@ class CafePokerWebApp {
     }
 
     if (accepted) {
+      if (cmd.commandType === "JOIN" || cmd.commandType === "ACTION" || cmd.commandType === "CHIP_REQ") {
+        this.markPlayActivity();
+      }
       await this.syncHostState(roomId, forcePrivateSync);
     }
     await this.service.resolveCommand(roomId, cmd.id, accepted, responseMsg);
@@ -714,6 +756,15 @@ class CafePokerWebApp {
     let ticks = 0;
     this.hostTimerInterval = setInterval(() => {
       if (!this.hostEngine || !this.activeRoomId) return;
+      if (
+        this.lastPlayActivityMs > 0 &&
+        Date.now() - this.lastPlayActivityMs >= ROOM_INACTIVITY_TIMEOUT_MS &&
+        !this.isAutoDisbanding
+      ) {
+        this.isAutoDisbanding = true;
+        this.enqueueHostOp(() => this.autoDisbandIdleRoom(roomId));
+        return;
+      }
       if (!this.hostEngine.isActivePlayStage()) return;
 
       this.enqueueHostOp(async () => {
@@ -738,6 +789,24 @@ class CafePokerWebApp {
         }
       });
     }, 1000);
+  }
+
+  async autoDisbandIdleRoom(roomId) {
+    try {
+      await this.postSystemMessage(roomId, INACTIVITY_CLOSE_REASON);
+      await this.service.closeRoom(roomId, INACTIVITY_CLOSE_REASON);
+    } catch {
+      // ignore network error on auto-disband
+    }
+    await this.tearDownSession(false);
+    this.state.screen = "HUB";
+    this.state.snapshot = null;
+    this.state.isHost = false;
+    this.state.isChatOpen = false;
+    this.state.chatMessages = [];
+    this.state.unreadChatCount = 0;
+    this.state.errorMessage = null;
+    this.showToast(INACTIVITY_CLOSE_REASON);
   }
 
   async syncHostState(roomId, forcePrivateHands) {
@@ -780,11 +849,15 @@ class CafePokerWebApp {
       const roomDoc = this.latestClientRoomDoc;
       if (!roomDoc) return;
       if (roomDoc.status === "CLOSED") {
+        const banner = String(roomDoc.snapshot?.lastEventBanner || "");
+        const closeMsg = banner.toLowerCase().includes("giải tán")
+          ? banner
+          : "Chủ phòng đã đóng bàn chơi Online.";
         this.tearDownSession(false);
         this.state.screen = "HUB";
         this.state.snapshot = null;
         this.state.isChatOpen = false;
-        this.showToast("Chủ phòng đã đóng bàn chơi Online.");
+        this.showToast(closeMsg);
         return;
       }
 
@@ -893,6 +966,7 @@ class CafePokerWebApp {
         this.render();
         return;
       }
+      this.markPlayActivity();
       await this.syncHostState(roomId, true);
       if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
     });
@@ -924,6 +998,7 @@ class CafePokerWebApp {
           this.showToast(res.errorMessage || "Không thể thực hiện.");
           return;
         }
+        this.markPlayActivity();
         await this.syncHostState(roomId, this.hostEngine.handNumber !== prevHand || action === "SAM_PLAY");
         if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
       });
@@ -951,6 +1026,7 @@ class CafePokerWebApp {
         this.showToast(res.errorMessage || "Chưa thể chia ván mới.");
         return;
       }
+      this.markPlayActivity();
       await this.syncHostState(roomId, true);
       if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
     });
@@ -965,6 +1041,7 @@ class CafePokerWebApp {
         this.showToast(res.errorMessage || "Không thể chơi lại.");
         return;
       }
+      this.markPlayActivity();
       await this.syncHostState(roomId, true);
       if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
     });
@@ -984,6 +1061,7 @@ class CafePokerWebApp {
           this.showToast(res.errorMessage || "Số chip không hợp lệ.");
           return;
         }
+        this.markPlayActivity();
         await this.syncHostState(roomId, false);
         if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
         this.showToast(`Đã cộng +${formatChips(amt)} chip vào tài khoản của bạn.`);
@@ -1013,6 +1091,7 @@ class CafePokerWebApp {
         this.showToast(res.errorMessage || "Yêu cầu không còn tồn tại.");
         return;
       }
+      this.markPlayActivity();
       await this.syncHostState(roomId, false);
       if (res.systemAnnouncement) await this.postSystemMessage(roomId, res.systemAnnouncement);
     });
@@ -1084,6 +1163,8 @@ class CafePokerWebApp {
     this.hostEngine = null;
     this.hostPasswordHash = "";
     this.lastSyncedHandNumber = -1;
+    this.lastPlayActivityMs = 0;
+    this.isAutoDisbanding = false;
     this.processedCmdIds.clear();
 
     if (notifyRemote && roomId) {
@@ -1401,7 +1482,7 @@ class CafePokerWebApp {
           </div>
           <input class="input mono" id="inp-sam-bet" type="number" min="1" max="100000" value="${parsedSamBet}" />
           <div style="font-size:0.78rem;color:var(--muted);">
-            Chặt 2 / Thối 2: ${formatChips(parsedSamBet * 10)} (x10) • Cóng: ${formatChips(parsedSamBet * 15)} (x15) • Báo Sâm: ${formatChips(parsedSamBet * 20)} (x20)
+            Chặt 2 / Thối Tứ quý: ${formatChips(parsedSamBet * 10)} (x10) • Cóng: ${formatChips(parsedSamBet * 15)} (x15) • Báo Sâm: ${formatChips(parsedSamBet * 20)} (x20)
           </div>
         </div>
         `
@@ -1820,7 +1901,7 @@ class CafePokerWebApp {
     const isLastCardTwo =
       selectedArr.length > 0 &&
       selectedArr.length === myCards.length &&
-      selectedArr.some((c) => c[0] === "2");
+      selectedArr.every((c) => c[0] === "2");
     const canPlaySelected =
       isMyTurn && Boolean(selectedCombo) && !isLastCardTwo && canBeatSamCombo(selectedCombo, tableCombo);
     const canPass = isMyTurn && !isNewTrick;
@@ -1950,7 +2031,7 @@ class CafePokerWebApp {
       .join("");
 
     const comboHintHtml = isLastCardTwo
-      ? esc("⚠ Không được đánh lá 2 cuối cùng (Thối 2)!")
+      ? esc("⚠ Không được đánh lá 2 cuối cùng!")
       : selectedCombo
       ? canPlaySelected
         ? esc(`✓ Hợp lệ: ${selectedCombo.label}`)
