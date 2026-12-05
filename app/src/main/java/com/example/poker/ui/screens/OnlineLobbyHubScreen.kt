@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +70,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -221,7 +227,7 @@ fun OnlineLobbyHubScreen(
                 item {
                     OnlineCommunityHeaderCard(
                         onlineUsersCount = onlineUsersCount,
-                        recentMessages = lobbyChatMessages.takeLast(3),
+                        messages = lobbyChatMessages,
                         unreadCount = unreadLobbyChatCount,
                         currentUserId = currentUserId,
                         onOpenChat = onOpenLobbyChat
@@ -446,7 +452,7 @@ fun OnlineLobbyHubScreen(
 @Composable
 private fun OnlineCommunityHeaderCard(
     onlineUsersCount: Int,
-    recentMessages: List<ChatMessage>,
+    messages: List<ChatMessage>,
     unreadCount: Int,
     currentUserId: String,
     onOpenChat: () -> Unit
@@ -461,15 +467,20 @@ private fun OnlineCommunityHeaderCard(
         ),
         label = "dot_alpha"
     )
+    val chatListState = rememberLazyListState()
+    val reversedMessages = remember(messages) { messages.asReversed() }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && chatListState.firstVisibleItemIndex <= 1) {
+            chatListState.animateScrollToItem(0)
+        }
+    }
 
     Card(
-        onClick = onOpenChat,
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
         border = BorderStroke(1.dp, MintTeal.copy(alpha = 0.45f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("online_open_lobby_chat_button")
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -511,81 +522,138 @@ private fun OnlineCommunityHeaderCard(
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    onClick = onOpenChat,
+                    color = BrassGold.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(99.dp),
+                    border = BorderStroke(0.8.dp, BrassGold.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("online_open_lobby_chat_button")
                 ) {
-                    if (unreadCount > 0) {
-                        Surface(
-                            color = CrimsonBet,
-                            shape = RoundedCornerShape(99.dp)
-                        ) {
-                            Text(
-                                text = if (unreadCount > 99) "99+" else "$unreadCount mới",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (unreadCount > 0) {
+                            Surface(
+                                color = CrimsonBet,
+                                shape = RoundedCornerShape(99.dp)
+                            ) {
+                                Text(
+                                    text = if (unreadCount > 99) "99+" else "$unreadCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
                         }
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = null,
-                        tint = BrassGold,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Chat cộng đồng",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = BrassGold
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = null,
+                            tint = BrassGold,
+                            modifier = Modifier.size(16.dp)
                         )
-                    )
+                        Text(
+                            text = "Nhắn tin",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = BrassGold
+                            )
+                        )
+                    }
                 }
             }
 
+            // Fixed-height scrollable chat box: newest messages pinned at bottom, swipe up for older
             Surface(
                 color = ObsidianSurfaceVariant.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
             ) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .height(148.dp)
                 ) {
-                    if (recentMessages.isEmpty()) {
-                        Text(
-                            text = "Chưa có tin nhắn sảnh chờ — Chạm để trò chuyện & rủ mở bàn cùng cộng đồng!",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (reversedMessages.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Chưa có tin nhắn sảnh chờ — Chạm \"Nhắn tin\" để rủ mọi người mở bàn!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     } else {
-                        recentMessages.forEach { msg ->
-                            val isMine = msg.senderId == currentUserId
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (isMine) "Bạn:" else "${msg.senderName}:",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isMine) MintTeal else BrassGold
-                                    ),
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = msg.text,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                        LazyColumn(
+                            state = chatListState,
+                            reverseLayout = true,
+                            contentPadding = PaddingValues(start = 10.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawWithContent {
+                                    drawContent()
+                                    val layoutInfo = chatListState.layoutInfo
+                                    val totalItems = layoutInfo.totalItemsCount
+                                    val visibleItems = layoutInfo.visibleItemsInfo.size
+                                    if (totalItems > 0) {
+                                        val barWidth = 3.5.dp.toPx()
+                                        val padV = 6.dp.toPx()
+                                        val trackH = (size.height - padV * 2f).coerceAtLeast(1f)
+                                        val x = size.width - barWidth - 4.dp.toPx()
+                                        drawRoundRect(
+                                            color = MintTeal.copy(alpha = 0.14f),
+                                            topLeft = Offset(x, padV),
+                                            size = Size(barWidth, trackH),
+                                            cornerRadius = CornerRadius(barWidth, barWidth)
+                                        )
+                                        val fraction = (visibleItems.toFloat() / totalItems.toFloat()).coerceIn(0.18f, 1f)
+                                        val thumbH = trackH * fraction
+                                        val maxScrollIdx = (totalItems - visibleItems).coerceAtLeast(1)
+                                        // reverseLayout: index 0 is bottom (newest), higher index is older (top)
+                                        val progressFromBottom = (chatListState.firstVisibleItemIndex.toFloat() / maxScrollIdx.toFloat()).coerceIn(0f, 1f)
+                                        val thumbTop = padV + (trackH - thumbH) * (1f - progressFromBottom)
+                                        drawRoundRect(
+                                            color = MintTeal.copy(alpha = 0.65f),
+                                            topLeft = Offset(x, thumbTop),
+                                            size = Size(barWidth, thumbH),
+                                            cornerRadius = CornerRadius(barWidth, barWidth)
+                                        )
+                                    }
+                                }
+                        ) {
+                            items(reversedMessages, key = { it.id }) { msg ->
+                                val isMine = msg.senderId == currentUserId
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = if (isMine) "Bạn:" else "${msg.senderName}:",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isMine) MintTeal else BrassGold
+                                        ),
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }

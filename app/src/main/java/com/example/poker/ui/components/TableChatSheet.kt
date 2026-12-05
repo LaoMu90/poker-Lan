@@ -87,10 +87,11 @@ fun TableChatSheet(
     val listState = rememberLazyListState()
     var draft by remember { mutableStateOf("") }
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val reversedMessages = remember(messages) { messages.asReversed() }
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty() && listState.firstVisibleItemIndex <= 1) {
+            listState.animateScrollToItem(0)
         }
     }
 
@@ -158,13 +159,14 @@ fun TableChatSheet(
             } else {
                 LazyColumn(
                     state = listState,
+                    reverseLayout = true,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(messages, key = { it.id }) { msg ->
+                    items(reversedMessages, key = { it.id }) { msg ->
                         val timeText = timeFormat.format(Date(msg.timestampMs))
                         if (msg.isSystem) {
                             Box(

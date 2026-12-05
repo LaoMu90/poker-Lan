@@ -90,6 +90,7 @@ class CafePokerWebApp {
     this.presencePruneInterval = null;
     this.latestPresenceMap = new Map();
     this.unsubLobbyChat = null;
+    this.lobbyChatInitialized = false;
     this.unsubHostCmds = null;
     this.unsubRoom = null;
     this.unsubPrivateHand = null;
@@ -511,10 +512,13 @@ class CafePokerWebApp {
       }
     }, 15000);
 
+    this.lobbyChatInitialized = false;
     this.unsubLobbyChat = this.service.observeLobbyChatMessages(
       (messages) => {
+        const isFirstLoad = !this.lobbyChatInitialized;
+        this.lobbyChatInitialized = true;
         this.state.lobbyChatMessages = messages;
-        this.patchLobbyChatFeedInDom();
+        this.patchLobbyChatFeedInDom(isFirstLoad);
       },
       () => {}
     );
@@ -529,6 +533,7 @@ class CafePokerWebApp {
     this.presencePruneInterval = null;
     this.unsubLobbyChat?.();
     this.unsubLobbyChat = null;
+    this.lobbyChatInitialized = false;
     this.latestPresenceMap = new Map();
     if (clearRemote) {
       await this.service.clearPresence();
@@ -546,7 +551,7 @@ class CafePokerWebApp {
     const selfUid = this.state.user?.uid || "";
     const msgs = this.state.lobbyChatMessages || [];
     if (msgs.length === 0) {
-      return `<div style="text-align:center;color:var(--muted);font-size:0.82rem;padding:18px 8px;">Chưa có tin nhắn sảnh chờ. Hãy rủ mọi người mở bàn Poker hoặc Sâm Lốc!</div>`;
+      return `<div style="margin:auto;text-align:center;color:var(--muted);font-size:0.82rem;padding:12px 8px;">Chưa có tin nhắn sảnh chờ. Hãy rủ mọi người mở bàn Poker hoặc Sâm Lốc!</div>`;
     }
     return msgs
       .map((m) => {
@@ -567,13 +572,31 @@ class CafePokerWebApp {
       .join("");
   }
 
-  patchLobbyChatFeedInDom() {
+  updateLobbyChatJumpBtn() {
+    const feed = document.getElementById("lobby-chat-feed");
+    const btn = document.getElementById("btn-lobby-chat-jump");
+    if (!feed || !btn) return;
+    const distFromBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+    btn.hidden = distFromBottom < 48;
+  }
+
+  patchLobbyChatFeedInDom(forceToBottom = false) {
     const feed = document.getElementById("lobby-chat-feed");
     if (!feed) return;
-    const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64;
+    const prevScrollTop = feed.scrollTop;
+    const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+    const selfUid = this.state.user?.uid || "";
+    const lastMsg = this.state.lobbyChatMessages[this.state.lobbyChatMessages.length - 1];
+    const isOwnLatest = Boolean(selfUid && lastMsg && lastMsg.senderId === selfUid);
     feed.innerHTML = this.renderLobbyChatItemsHtml();
-    if (nearBottom) {
-      feed.scrollTop = feed.scrollHeight;
+    if (forceToBottom || wasNearBottom || isOwnLatest) {
+      requestAnimationFrame(() => {
+        feed.scrollTop = feed.scrollHeight;
+        this.updateLobbyChatJumpBtn();
+      });
+    } else {
+      feed.scrollTop = prevScrollTop;
+      this.updateLobbyChatJumpBtn();
     }
   }
 
@@ -583,6 +606,13 @@ class CafePokerWebApp {
     const senderName = this.state.savedPlayerName || this.state.user?.displayName || "Người chơi";
     try {
       await this.service.sendLobbyChatMessage({ senderName, text: clean });
+      const feed = document.getElementById("lobby-chat-feed");
+      if (feed) {
+        requestAnimationFrame(() => {
+          feed.scrollTop = feed.scrollHeight;
+          this.updateLobbyChatJumpBtn();
+        });
+      }
     } catch (err) {
       this.showToast(`Không gửi được tin nhắn cộng đồng: ${err?.message || "Lỗi mạng"}`);
     }
@@ -1801,10 +1831,13 @@ class CafePokerWebApp {
         <div class="card lobby-chat-card">
           <div class="row-between">
             <strong style="color:var(--gold);font-size:0.95rem;">💬 Phòng chat cộng đồng (Sảnh chờ)</strong>
-            <span class="pill mint" style="font-size:0.72rem;">Android &amp; Web</span>
+            <span class="pill mint" style="font-size:0.72rem;">Trượt lên xem tin cũ</span>
           </div>
-          <div class="lobby-chat-feed" id="lobby-chat-feed">
-            ${this.renderLobbyChatItemsHtml()}
+          <div class="lobby-chat-feed-wrap">
+            <div class="lobby-chat-feed" id="lobby-chat-feed">
+              ${this.renderLobbyChatItemsHtml()}
+            </div>
+            <button type="button" class="lobby-chat-jump-btn" id="btn-lobby-chat-jump" hidden>↓ Tin mới nhất</button>
           </div>
           <div class="lobby-chat-quick">
             ${LOBBY_QUICK_CHATS.map((q) => `<button type="button" class="chip-btn" style="white-space:nowrap;" data-lobby-quick-chat="${esc(q)}">${esc(q)}</button>`).join("")}
@@ -2850,6 +2883,14 @@ class CafePokerWebApp {
     on("btn-google-signin", "click", () => this.handleGoogleSignIn());
     on("btn-signout", "click", () => this.handleSignOut());
 
+    on("lobby-chat-feed", "scroll", () => this.updateLobbyChatJumpBtn());
+    on("btn-lobby-chat-jump", "click", () => {
+      const feed = document.getElementById("lobby-chat-feed");
+      if (feed) {
+        feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+        setTimeout(() => this.updateLobbyChatJumpBtn(), 220);
+      }
+    });
     on("lobby-chat-input", "input", (e) => {
       this.state.lobbyChatDraft = e.target.value;
     });
