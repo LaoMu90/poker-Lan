@@ -16,6 +16,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
   query,
   where,
   onSnapshot,
@@ -153,6 +154,18 @@ export class OnlineFirebaseService {
 
   messageRef(roomId, msgId) {
     return doc(this.db, "online_rooms", roomId, "messages", msgId);
+  }
+
+  presenceCol() {
+    return collection(this.db, "online_presence");
+  }
+
+  presenceRef(uid) {
+    return doc(this.db, "online_presence", uid);
+  }
+
+  lobbyChatCol() {
+    return collection(this.db, "lobby_chat");
   }
 
   observeOpenRooms(onData, onError) {
@@ -562,6 +575,86 @@ export class OnlineFirebaseService {
     );
   }
 
+  // --- Online presence & community lobby chat ---
+  async upsertPresence(displayName, status = "ONLINE") {
+    const uid = this.auth.currentUser?.uid;
+    if (!uid) return;
+    await setDoc(this.presenceRef(uid), {
+      uid,
+      displayName: String(displayName || "Người chơi").trim().slice(0, 30) || "Người chơi",
+      status: status === "OFFLINE" ? "OFFLINE" : "ONLINE",
+      platform: "WEB",
+      lastSeenAt: serverTimestamp()
+    });
+  }
+
+  async clearPresence() {
+    const uid = this.auth.currentUser?.uid;
+    if (!uid) return;
+    try {
+      await deleteDoc(this.presenceRef(uid));
+    } catch {
+      // ignore on unload/signout
+    }
+  }
+
+  observeOnlinePresence(onData, onError) {
+    this.requireUid();
+    const q = query(this.presenceCol(), where("status", "==", "ONLINE"));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const map = new Map();
+        for (const d of snap.docs) {
+          map.set(d.id, readTimestampMs(d, "lastSeenAt"));
+        }
+        onData(map);
+      },
+      (err) => onError?.(err)
+    );
+  }
+
+  async sendLobbyChatMessage({ senderName, text }) {
+    const cleanText = String(text || "").trim().slice(0, 240);
+    if (!cleanText) return;
+    const uid = this.requireUid();
+    const msgId = randomId("lmsg");
+    await setDoc(doc(this.lobbyChatCol(), msgId), {
+      senderUid: uid,
+      senderName: String(senderName || "Người chơi").trim().slice(0, 30) || "Người chơi",
+      text: cleanText,
+      channel: "LOBBY",
+      createdAt: serverTimestamp()
+    });
+  }
+
+  observeLobbyChatMessages(onData, onError) {
+    this.requireUid();
+    const q = query(this.lobbyChatCol(), where("channel", "==", "LOBBY"));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => {
+            const data = d.data({ serverTimestamps: "estimate" });
+            if (!data.text) return null;
+            return {
+              id: d.id,
+              senderId: String(data.senderUid || ""),
+              senderName: String(data.senderName || "Người chơi"),
+              text: String(data.text),
+              timestampMs: readTimestampMs(d, "createdAt")
+            };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.timestampMs - b.timestampMs)
+          .slice(-100);
+        onData(list);
+      },
+      (err) => onError?.(err)
+    );
+  }
+
   _serializePlayers(players) {
     return (players || []).slice(0, 8).map((p) => ({
       id: String(p.id),
@@ -715,5 +808,6 @@ export class OnlineFirebaseService {
 }
 
 export const ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
+export const ONLINE_PRESENCE_TTL_MS = 90 * 1000;
 export const INACTIVITY_CLOSE_REASON =
   "Bàn chơi đã tự động giải tán do quá 5 phút không phát sinh hoạt động.";

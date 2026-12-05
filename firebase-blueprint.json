@@ -117,6 +117,32 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
       "required": ["roomId", "hostUid", "senderUid", "senderName", "mimeType", "audioBase64", "durationMs", "memberUids", "createdAt"]
+    },
+    "OnlinePresence": {
+      "title": "OnlinePresence",
+      "description": "Heartbeat presence record for signed-in users to display real-time online count in the lobby.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "status": { "type": "string", "enum": ["ONLINE", "OFFLINE"] },
+        "platform": { "type": "string", "enum": ["ANDROID", "WEB"] },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["uid", "displayName", "status", "platform", "lastSeenAt"]
+    },
+    "LobbyChatMessage": {
+      "title": "LobbyChatMessage",
+      "description": "Public community lobby chat message visible to all signed-in players.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "channel": { "type": "string", "enum": ["LOBBY"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["senderUid", "senderName", "text", "channel", "createdAt"]
     }
   },
   "firestore": {
@@ -139,6 +165,14 @@
     "/online_rooms/{roomId}/voice_notes/{noteId}": {
       "schema": { "$ref": "#/entities/RoomVoiceNote" },
       "description": "Short push-to-talk voice messages scoped to room members."
+    },
+    "/online_presence/{userUid}": {
+      "schema": { "$ref": "#/entities/OnlinePresence" },
+      "description": "Per-user heartbeat presence documents for real-time online player count."
+    },
+    "/lobby_chat/{messageId}": {
+      "schema": { "$ref": "#/entities/LobbyChatMessage" },
+      "description": "Shared community chat messages in the online lobby hub."
     }
   }
 }

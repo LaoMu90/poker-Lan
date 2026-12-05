@@ -170,10 +170,15 @@ private fun OnlineAuthenticatedFlow(
         when (uiState.screen) {
             OnlineScreen.HUB -> {
                 OnlineLobbyHubScreen(
+                    currentUserId = userId,
                     userDisplayName = userDisplayName,
                     userEmail = userEmail,
                     initialPlayerName = uiState.savedPlayerName,
                     openRooms = uiState.openRooms,
+                    onlineUsersCount = uiState.onlineUsersCount,
+                    lobbyChatMessages = uiState.lobbyChatMessages,
+                    unreadLobbyChatCount = uiState.unreadLobbyChatCount,
+                    isLobbyChatOpen = uiState.isLobbyChatOpen,
                     isLoadingRooms = uiState.isLoadingRooms,
                     isBusy = uiState.isBusy,
                     errorMessage = uiState.errorMessage,
@@ -186,7 +191,10 @@ private fun OnlineAuthenticatedFlow(
                     },
                     onCreateRoomClick = onlineViewModel::openCreateRoom,
                     onClearError = onlineViewModel::clearError,
-                    onJoinRoom = onlineViewModel::joinOnlineRoom
+                    onJoinRoom = onlineViewModel::joinOnlineRoom,
+                    onOpenLobbyChat = { onlineViewModel.setLobbyChatOpen(true) },
+                    onCloseLobbyChat = { onlineViewModel.setLobbyChatOpen(false) },
+                    onSendLobbyChat = onlineViewModel::sendLobbyChat
                 )
             }
 

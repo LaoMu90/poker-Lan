@@ -562,4 +562,60 @@ describe("Cafe Poker Firestore Security Rules", () => {
     // Voice notes are immutable (no updates)
     await assertFails(voiceRef(bobDb, "voice_bob_1").update({ durationMs: 3000 }));
   });
+
+  it("enforces owner-only online_presence writes and filtered community lobby_chat", async () => {
+    const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+    const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+    // Presence: owner can write own presence, cannot spoof another user
+    await assertSucceeds(
+      hostDb.collection("online_presence").doc(HOST_UID).set({
+        uid: HOST_UID,
+        displayName: "Minh Host",
+        status: "ONLINE",
+        platform: "ANDROID",
+        lastSeenAt: pastDate(500),
+      })
+    );
+    await assertFails(
+      bobDb.collection("online_presence").doc(HOST_UID).set({
+        uid: HOST_UID,
+        displayName: "Fake",
+        status: "ONLINE",
+        platform: "WEB",
+        lastSeenAt: pastDate(500),
+      })
+    );
+    // Filtered ONLINE list succeeds, unfiltered scan fails
+    await assertSucceeds(
+      bobDb.collection("online_presence").where("status", "==", "ONLINE").get()
+    );
+    await assertFails(bobDb.collection("online_presence").get());
+
+    // Community lobby chat: valid post succeeds, forged senderUid fails, immutable
+    await assertSucceeds(
+      bobDb.collection("lobby_chat").doc("lobby_msg_1").set({
+        senderUid: BOB_UID,
+        senderName: "Lan Player",
+        text: "Ai mở bàn Sâm Lốc không?",
+        channel: "LOBBY",
+        createdAt: pastDate(300),
+      })
+    );
+    await assertFails(
+      bobDb.collection("lobby_chat").doc("lobby_msg_spoof").set({
+        senderUid: HOST_UID,
+        senderName: "Minh Host",
+        text: "Spoof",
+        channel: "LOBBY",
+        createdAt: pastDate(300),
+      })
+    );
+    await assertSucceeds(
+      hostDb.collection("lobby_chat").where("channel", "==", "LOBBY").get()
+    );
+    await assertFails(
+      bobDb.collection("lobby_chat").doc("lobby_msg_1").update({ text: "Edited" })
+    );
+  });
 });

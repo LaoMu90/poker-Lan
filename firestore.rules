@@ -159,6 +159,30 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function presenceAllowedKeys() {
+      return ['uid', 'displayName', 'status', 'platform', 'lastSeenAt'];
+    }
+
+    function isValidPresence(data, userUid) {
+      return data.uid is string && data.uid == userUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30 &&
+             data.status in ['ONLINE', 'OFFLINE'] &&
+             data.platform in ['ANDROID', 'WEB'] &&
+             isValidTimestamp(data.lastSeenAt);
+    }
+
+    function lobbyChatAllowedKeys() {
+      return ['senderUid', 'senderName', 'text', 'channel', 'createdAt'];
+    }
+
+    function isValidLobbyChat(data) {
+      return data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 30 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 240 &&
+             data.channel == 'LOBBY' &&
+             isValidTimestamp(data.createdAt);
+    }
+
     match /online_rooms/{roomId} {
       allow get: if isSignedIn() &&
                     isValidId(roomId) &&
@@ -351,6 +375,44 @@ service cloud.firestore {
                          isValidId(noteId) &&
                          (request.auth.uid == existing().hostUid || request.auth.uid == existing().senderUid);
       }
+    }
+
+    // Real-time online presence heartbeats (owner-only writes, filtered ONLINE list queries)
+    match /online_presence/{userUid} {
+      allow get: if isSignedIn() && isValidId(userUid);
+
+      allow list: if isSignedIn() && resource.data.status == 'ONLINE';
+
+      allow create, update: if isSignedIn() &&
+                               isValidId(userUid) &&
+                               request.auth.uid == userUid &&
+                               incoming().keys().hasAll(presenceAllowedKeys()) &&
+                               incoming().keys().hasOnly(presenceAllowedKeys()) &&
+                               isValidPresence(incoming(), userUid);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(userUid) &&
+                       request.auth.uid == userUid;
+    }
+
+    // Community lobby chat (immutable, filtered LOBBY channel queries, owner-only senderUid)
+    match /lobby_chat/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId);
+
+      allow list: if isSignedIn() && resource.data.channel == 'LOBBY';
+
+      allow create: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       incoming().keys().hasAll(lobbyChatAllowedKeys()) &&
+                       incoming().keys().hasOnly(lobbyChatAllowedKeys()) &&
+                       isValidLobbyChat(incoming()) &&
+                       incoming().senderUid == request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       request.auth.uid == existing().senderUid;
     }
   }
 }

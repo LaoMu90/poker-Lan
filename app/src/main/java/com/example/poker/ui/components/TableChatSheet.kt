@@ -77,7 +77,11 @@ fun TableChatSheet(
     messages: List<ChatMessage>,
     selfPlayerId: String,
     onSend: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    title: String? = null,
+    subtitle: String = "Đồng bộ tức thời",
+    emptyText: String = "Chưa có tin nhắn nào. Hãy gửi lời chào đến cả bàn!",
+    quickPhrases: List<String> = QUICK_POKER_PHRASES
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
@@ -113,12 +117,12 @@ fun TableChatSheet(
             ) {
                 Column {
                     Text(
-                        text = stringResource(R.string.chat_title),
+                        text = title ?: stringResource(R.string.chat_title),
                         style = MaterialTheme.typography.titleLarge,
                         color = BrassGold
                     )
                     Text(
-                        text = "Đồng bộ tức thời trên mạng LAN",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -146,7 +150,7 @@ fun TableChatSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Chưa có tin nhắn nào. Hãy gửi lời chào đến cả bàn!",
+                        text = emptyText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -241,7 +245,7 @@ fun TableChatSheet(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(QUICK_POKER_PHRASES) { phrase ->
+                items(quickPhrases) { phrase ->
                     AssistChip(
                         onClick = { onSend(phrase) },
                         label = { Text(phrase, style = MaterialTheme.typography.bodySmall) },

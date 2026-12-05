@@ -45,6 +45,10 @@ data class OnlinePokerUiState(
     val savedPlayerName: String = "",
     val openRooms: List<OnlineRoomListing> = emptyList(),
     val isLoadingRooms: Boolean = true,
+    val onlineUsersCount: Int = 1,
+    val lobbyChatMessages: List<ChatMessage> = emptyList(),
+    val unreadLobbyChatCount: Int = 0,
+    val isLobbyChatOpen: Boolean = false,
     val isHost: Boolean = false,
     val isBusy: Boolean = false,
     val snapshot: TableSnapshot? = null,
@@ -90,9 +94,16 @@ class OnlinePokerViewModel(
     private var initialMessagesLoaded = false
     private var seenVoiceNoteIds = mutableSetOf<String>()
     private var initialVoiceNotesLoaded = false
+    private var seenLobbyMessageIds = mutableSetOf<String>()
+    private var initialLobbyChatLoaded = false
+    private var latestPresenceMap: Map<String, Long> = emptyMap()
 
     private var openRoomsJob: Job? = null
     private var openRoomsPruneJob: Job? = null
+    private var presenceHeartbeatJob: Job? = null
+    private var presenceObserveJob: Job? = null
+    private var presencePruneJob: Job? = null
+    private var lobbyChatJob: Job? = null
     private var hostCommandsJob: Job? = null
     private var hostTimerJob: Job? = null
     private var clientSyncJob: Job? = null
@@ -122,6 +133,7 @@ class OnlinePokerViewModel(
             }
         }
         startObservingOpenRooms()
+        startPresenceAndLobbyChat()
     }
 
     private fun startObservingOpenRooms() {
@@ -177,6 +189,107 @@ class OnlinePokerViewModel(
 
     fun showInfo(message: String) {
         _uiState.update { it.copy(infoMessage = message) }
+    }
+
+    private fun computeActiveOnlineCount(presenceMap: Map<String, Long>): Int {
+        val now = System.currentTimeMillis()
+        val active = presenceMap.count { (_, lastSeenMs) ->
+            lastSeenMs <= 0L || (now - lastSeenMs) <= OnlinePokerRepository.ONLINE_PRESENCE_TTL_MS
+        }
+        return active.coerceAtLeast(1)
+    }
+
+    private fun startPresenceAndLobbyChat() {
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = viewModelScope.launch {
+            while (isActive) {
+                repository.upsertPresence(
+                    displayName = currentSelfDisplayName,
+                    status = "ONLINE"
+                )
+                delay(30_000L)
+            }
+        }
+
+        presenceObserveJob?.cancel()
+        presenceObserveJob = viewModelScope.launch {
+            repository.observeOnlinePresenceTimestamps()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    handleFirestoreError(Exception(e), OperationType.LIST, "online_presence")
+                }
+                .collect { presenceMap ->
+                    latestPresenceMap = presenceMap
+                    val count = computeActiveOnlineCount(presenceMap)
+                    _uiState.update { it.copy(onlineUsersCount = count) }
+                }
+        }
+
+        presencePruneJob?.cancel()
+        presencePruneJob = viewModelScope.launch {
+            while (isActive) {
+                delay(15_000L)
+                val count = computeActiveOnlineCount(latestPresenceMap)
+                _uiState.update { state ->
+                    if (state.onlineUsersCount == count) state else state.copy(onlineUsersCount = count)
+                }
+            }
+        }
+
+        lobbyChatJob?.cancel()
+        seenLobbyMessageIds.clear()
+        initialLobbyChatLoaded = false
+        lobbyChatJob = viewModelScope.launch {
+            repository.observeLobbyChatMessages()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    handleFirestoreError(Exception(e), OperationType.LIST, "lobby_chat")
+                }
+                .collect { messages ->
+                    if (!initialLobbyChatLoaded) {
+                        seenLobbyMessageIds.addAll(messages.map { it.id })
+                        initialLobbyChatLoaded = true
+                        _uiState.update { it.copy(lobbyChatMessages = messages) }
+                    } else {
+                        val incoming = messages.filter { seenLobbyMessageIds.add(it.id) }
+                        val externalNewCount = incoming.count { it.senderId != currentUserId }
+                        _uiState.update { state ->
+                            val unread = if (state.isLobbyChatOpen) {
+                                0
+                            } else {
+                                state.unreadLobbyChatCount + externalNewCount
+                            }
+                            state.copy(
+                                lobbyChatMessages = messages,
+                                unreadLobbyChatCount = unread
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun setLobbyChatOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isLobbyChatOpen = open,
+                unreadLobbyChatCount = if (open) 0 else it.unreadLobbyChatCount
+            )
+        }
+    }
+
+    fun sendLobbyChat(text: String) {
+        val clean = text.trim().take(240)
+        if (clean.isEmpty()) return
+        val senderName = currentSelfDisplayName.ifBlank { currentUserDisplayName.ifBlank { "Người chơi" } }
+        viewModelScope.launch {
+            val res = repository.sendLobbyChatMessage(senderName = senderName, text = clean)
+            res.onFailure { e ->
+                _uiState.update {
+                    it.copy(errorMessage = "Không gửi được tin nhắn cộng đồng: ${e.localizedMessage ?: "Lỗi mạng"}")
+                }
+            }
+        }
     }
 
     fun setChatOpen(open: Boolean) {
@@ -1047,6 +1160,13 @@ class OnlinePokerViewModel(
     suspend fun cleanupBeforeSignOut() {
         openRoomsJob?.cancel()
         openRoomsPruneJob?.cancel()
+        presenceHeartbeatJob?.cancel()
+        presenceObserveJob?.cancel()
+        presencePruneJob?.cancel()
+        lobbyChatJob?.cancel()
+        withContext(NonCancellable) {
+            repository.clearPresence()
+        }
         tearDownRoomSession(notifyRemote = true)
     }
 
@@ -1113,6 +1233,10 @@ class OnlinePokerViewModel(
         super.onCleared()
         openRoomsJob?.cancel()
         openRoomsPruneJob?.cancel()
+        presenceHeartbeatJob?.cancel()
+        presenceObserveJob?.cancel()
+        presencePruneJob?.cancel()
+        lobbyChatJob?.cancel()
         hostCommandsJob?.cancel()
         hostTimerJob?.cancel()
         clientSyncJob?.cancel()

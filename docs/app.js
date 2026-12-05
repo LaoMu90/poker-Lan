@@ -5,6 +5,7 @@ import {
   generateRoomCode,
   sha256Hex,
   ROOM_INACTIVITY_TIMEOUT_MS,
+  ONLINE_PRESENCE_TTL_MS,
   INACTIVITY_CLOSE_REASON
 } from "./firestore-sync.js";
 
@@ -14,6 +15,7 @@ const ACCESS_GATE_HASH = "96bfb8d805185c5df00f07885ca66a7d14d784b5cf2ff1b423f775
 const WEB_DISCLAIMER_TEXT =
   "Ứng dụng chỉ phục vụ mục đích giải trí nội bộ, điểm số hoàn toàn là ảo và không có giá trị quy đổi. Nghiêm cấm sử dụng vào mục đích đánh bạc.";
 const QUICK_CHATS = ["Chơi đẹp!", "All-in thôi!", "Chặt Heo luôn!", "Đợi mình nghĩ xíu", "Báo Sâm nè!", "Ván tiếp nào!"];
+const LOBBY_QUICK_CHATS = ["Chào cả nhà!", "Ai mở bàn Poker đi!", "Làm ván Sâm nào!", "Xin mã phòng với!", "Đủ người chưa?"];
 
 function esc(str) {
   return String(str ?? "")
@@ -45,6 +47,9 @@ class CafePokerWebApp {
       hubGameFilter: "ALL", // ALL | POKER | SAM_LOC
       openRooms: [],
       isLoadingRooms: true,
+      onlineUsersCount: 1,
+      lobbyChatMessages: [],
+      lobbyChatDraft: "",
       isBusy: false,
       isHost: false,
       snapshot: null,
@@ -80,6 +85,11 @@ class CafePokerWebApp {
     this.initialMsgsLoaded = false;
 
     this.unsubOpenRooms = null;
+    this.unsubPresence = null;
+    this.presenceHeartbeatInterval = null;
+    this.presencePruneInterval = null;
+    this.latestPresenceMap = new Map();
+    this.unsubLobbyChat = null;
     this.unsubHostCmds = null;
     this.unsubRoom = null;
     this.unsubPrivateHand = null;
@@ -135,12 +145,15 @@ class CafePokerWebApp {
       this.state.user = user;
       if (!user) {
         this.tearDownSession(false);
+        this.stopPresenceAndLobbyChat(false);
         this.unsubOpenRooms?.();
         this.unsubOpenRooms = null;
         clearInterval(this.openRoomsPruneInterval);
         this.openRoomsPruneInterval = null;
         this.state.screen = "AUTH";
         this.state.openRooms = [];
+        this.state.onlineUsersCount = 1;
+        this.state.lobbyChatMessages = [];
         this.render();
       } else {
         if (!this.state.savedPlayerName) {
@@ -157,6 +170,7 @@ class CafePokerWebApp {
           }
         }
         this.startObservingOpenRooms();
+        this.startPresenceAndLobbyChat();
         this.render();
       }
     });
@@ -164,6 +178,9 @@ class CafePokerWebApp {
     window.addEventListener("beforeunload", () => {
       if (this.activeRoomId && this.state.isHost) {
         this.service.closeRoom(this.activeRoomId).catch(() => {});
+      }
+      if (this.state.user) {
+        this.service.clearPresence().catch(() => {});
       }
     });
 
@@ -456,6 +473,121 @@ class CafePokerWebApp {
     }, 30000);
   }
 
+  computeActiveOnlineCount(presenceMap) {
+    const now = Date.now();
+    let active = 0;
+    for (const ts of presenceMap.values()) {
+      if (!ts || now - ts <= ONLINE_PRESENCE_TTL_MS) active++;
+    }
+    return Math.max(1, active);
+  }
+
+  startPresenceAndLobbyChat() {
+    this.stopPresenceAndLobbyChat(false);
+    const sendBeat = () => {
+      const name = this.state.savedPlayerName || this.state.user?.displayName || "Người chơi";
+      this.service.upsertPresence(name, "ONLINE").catch(() => {});
+    };
+    sendBeat();
+    this.presenceHeartbeatInterval = setInterval(sendBeat, 30000);
+
+    this.unsubPresence = this.service.observeOnlinePresence(
+      (presenceMap) => {
+        this.latestPresenceMap = presenceMap;
+        const count = this.computeActiveOnlineCount(presenceMap);
+        if (count !== this.state.onlineUsersCount) {
+          this.state.onlineUsersCount = count;
+          this.patchOnlineCountInDom();
+        }
+      },
+      () => {}
+    );
+
+    this.presencePruneInterval = setInterval(() => {
+      const count = this.computeActiveOnlineCount(this.latestPresenceMap);
+      if (count !== this.state.onlineUsersCount) {
+        this.state.onlineUsersCount = count;
+        this.patchOnlineCountInDom();
+      }
+    }, 15000);
+
+    this.unsubLobbyChat = this.service.observeLobbyChatMessages(
+      (messages) => {
+        this.state.lobbyChatMessages = messages;
+        this.patchLobbyChatFeedInDom();
+      },
+      () => {}
+    );
+  }
+
+  async stopPresenceAndLobbyChat(clearRemote = false) {
+    this.unsubPresence?.();
+    this.unsubPresence = null;
+    clearInterval(this.presenceHeartbeatInterval);
+    this.presenceHeartbeatInterval = null;
+    clearInterval(this.presencePruneInterval);
+    this.presencePruneInterval = null;
+    this.unsubLobbyChat?.();
+    this.unsubLobbyChat = null;
+    this.latestPresenceMap = new Map();
+    if (clearRemote) {
+      await this.service.clearPresence();
+    }
+  }
+
+  patchOnlineCountInDom() {
+    const badge = document.getElementById("online-count-text");
+    if (badge) {
+      badge.textContent = `${this.state.onlineUsersCount} người đang online`;
+    }
+  }
+
+  renderLobbyChatItemsHtml() {
+    const selfUid = this.state.user?.uid || "";
+    const msgs = this.state.lobbyChatMessages || [];
+    if (msgs.length === 0) {
+      return `<div style="text-align:center;color:var(--muted);font-size:0.82rem;padding:18px 8px;">Chưa có tin nhắn sảnh chờ. Hãy rủ mọi người mở bàn Poker hoặc Sâm Lốc!</div>`;
+    }
+    return msgs
+      .map((m) => {
+        const isSelf = selfUid && m.senderId === selfUid;
+        const t = new Date(m.timestampMs || Date.now());
+        const hh = String(t.getHours()).padStart(2, "0");
+        const mm = String(t.getMinutes()).padStart(2, "0");
+        return `
+          <div class="lobby-chat-msg ${isSelf ? "self" : ""}">
+            <div class="lobby-chat-meta">
+              <span class="lobby-chat-sender">${isSelf ? "Bạn" : esc(m.senderName)}</span>
+              <span class="lobby-chat-time">${hh}:${mm}</span>
+            </div>
+            <div>${esc(m.text)}</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  patchLobbyChatFeedInDom() {
+    const feed = document.getElementById("lobby-chat-feed");
+    if (!feed) return;
+    const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64;
+    feed.innerHTML = this.renderLobbyChatItemsHtml();
+    if (nearBottom) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }
+
+  async sendLobbyChatText(rawText) {
+    const clean = String(rawText || "").trim().slice(0, 240);
+    if (!clean) return;
+    const senderName = this.state.savedPlayerName || this.state.user?.displayName || "Người chơi";
+    try {
+      await this.service.sendLobbyChatMessage({ senderName, text: clean });
+    } catch (err) {
+      this.showToast(`Không gửi được tin nhắn cộng đồng: ${err?.message || "Lỗi mạng"}`);
+    }
+  }
+
   async handleGateSubmit(rawPwd) {
     const cleaned = String(rawPwd ?? this.state.gatePasswordInput ?? "").trim();
     if (!cleaned) {
@@ -495,6 +627,7 @@ class CafePokerWebApp {
 
   async handleSignOut() {
     await this.tearDownSession(true);
+    await this.stopPresenceAndLobbyChat(true);
     this.unsubOpenRooms?.();
     this.unsubOpenRooms = null;
     clearInterval(this.openRoomsPruneInterval);
@@ -1654,12 +1787,40 @@ class CafePokerWebApp {
           <h1>Cafe Poker &amp; Sâm</h1>
           <span>${esc(user?.email || user?.displayName || "")}</span>
         </div>
-        <div class="topbar-actions">
+        <div class="topbar-actions" style="gap:8px;">
+          <span class="online-count-pill" id="online-count-badge" title="Số người chơi đang online trên Android & Web">
+            <span class="online-dot"></span>
+            <span id="online-count-text">${this.state.onlineUsersCount} người đang online</span>
+          </span>
           <button class="icon-btn danger" id="btn-signout" title="Đăng xuất">Thoát</button>
         </div>
       </header>
       <div class="container col">
         ${errHtml}
+
+        <div class="card lobby-chat-card">
+          <div class="row-between">
+            <strong style="color:var(--gold);font-size:0.95rem;">💬 Phòng chat cộng đồng (Sảnh chờ)</strong>
+            <span class="pill mint" style="font-size:0.72rem;">Android &amp; Web</span>
+          </div>
+          <div class="lobby-chat-feed" id="lobby-chat-feed">
+            ${this.renderLobbyChatItemsHtml()}
+          </div>
+          <div class="lobby-chat-quick">
+            ${LOBBY_QUICK_CHATS.map((q) => `<button type="button" class="chip-btn" style="white-space:nowrap;" data-lobby-quick-chat="${esc(q)}">${esc(q)}</button>`).join("")}
+          </div>
+          <form id="lobby-chat-form" class="lobby-chat-form">
+            <input
+              class="input"
+              id="lobby-chat-input"
+              maxlength="240"
+              value="${esc(this.state.lobbyChatDraft)}"
+              placeholder="Nhắn tìm bàn hoặc rủ mọi người chơi..."
+              autocomplete="off"
+            />
+            <button type="submit" class="btn btn-gold" style="min-width:68px;padding:10px 14px;">Gửi</button>
+          </form>
+        </div>
 
         <div style="font-size:0.78rem;color:var(--muted);font-weight:700;letter-spacing:0.6px;">CHỌN TRÒ CHƠI</div>
         <div class="grid-2">
@@ -2635,12 +2796,31 @@ class CafePokerWebApp {
       : "";
     const toastHtml = this.state.toastMessage ? `<div class="toast">${esc(this.state.toastMessage)}</div>` : "";
 
+    const activeLobbyInput = document.activeElement?.id === "lobby-chat-input" ? document.activeElement : null;
+    const savedLobbySelStart = activeLobbyInput ? activeLobbyInput.selectionStart : null;
+    const savedLobbySelEnd = activeLobbyInput ? activeLobbyInput.selectionEnd : null;
+
     this.root.innerHTML = mainHtml + this.renderModalHtml() + this.renderChatDrawerHtml() + chatToastHtml + toastHtml;
     this.bindEvents();
     this.runPostRenderEffects();
 
     const chatBox = document.getElementById("chat-scroll-box");
     if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+    const lobbyFeed = document.getElementById("lobby-chat-feed");
+    if (lobbyFeed) lobbyFeed.scrollTop = lobbyFeed.scrollHeight;
+    if (activeLobbyInput) {
+      const nextLobbyInput = document.getElementById("lobby-chat-input");
+      if (nextLobbyInput) {
+        nextLobbyInput.focus();
+        if (savedLobbySelStart !== null && savedLobbySelEnd !== null) {
+          try {
+            nextLobbyInput.setSelectionRange(savedLobbySelStart, savedLobbySelEnd);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
   }
 
   bindEvents() {
@@ -2664,6 +2844,25 @@ class CafePokerWebApp {
 
     on("btn-google-signin", "click", () => this.handleGoogleSignIn());
     on("btn-signout", "click", () => this.handleSignOut());
+
+    on("lobby-chat-input", "input", (e) => {
+      this.state.lobbyChatDraft = e.target.value;
+    });
+    on("lobby-chat-form", "submit", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("lobby-chat-input");
+      const val = inp ? inp.value : this.state.lobbyChatDraft;
+      if (!String(val || "").trim()) return;
+      this.state.lobbyChatDraft = "";
+      if (inp) inp.value = "";
+      this.sendLobbyChatText(val);
+    });
+    document.querySelectorAll("[data-lobby-quick-chat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const text = btn.getAttribute("data-lobby-quick-chat");
+        if (text) this.sendLobbyChatText(text);
+      });
+    });
 
     on("btn-open-create", "click", () => {
       this.state.errorMessage = null;

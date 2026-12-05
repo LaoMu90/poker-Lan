@@ -23,6 +23,7 @@ class OnlinePokerRepository(
 ) {
     companion object {
         const val ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L
+        const val ONLINE_PRESENCE_TTL_MS = 90 * 1000L
         const val INACTIVITY_CLOSE_REASON =
             "Bàn chơi đã tự động giải tán do quá 5 phút không phát sinh hoạt động."
     }
@@ -45,6 +46,10 @@ class OnlinePokerRepository(
 
     private fun voiceNotesCollection(roomId: String) =
         roomDoc(roomId).collection("voice_notes")
+
+    private fun presenceCollection() = db.collection("online_presence")
+
+    private fun lobbyChatCollection() = db.collection("lobby_chat")
 
     fun observeOpenRooms(): Flow<List<OnlineRoomListing>> {
         requireUserId()
@@ -470,6 +475,104 @@ class OnlinePokerRepository(
             }
     }
 
+    // --- Online presence & community lobby chat ---
+
+    suspend fun upsertPresence(
+        displayName: String,
+        status: String = "ONLINE"
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val path = "online_presence/$uid"
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "uid" to uid,
+                "displayName" to displayName.trim().take(30).ifEmpty { "Người chơi" },
+                "status" to if (status == "OFFLINE") "OFFLINE" else "ONLINE",
+                "platform" to "ANDROID",
+                "lastSeenAt" to FieldValue.serverTimestamp()
+            )
+            presenceCollection().document(uid).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearPresence(): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val path = "online_presence/$uid"
+        return try {
+            presenceCollection().document(uid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeOnlinePresenceTimestamps(): Flow<Map<String, Long>> {
+        requireUserId()
+        return presenceCollection()
+            .whereEqualTo("status", "ONLINE")
+            .snapshots()
+            .map { querySnapshot ->
+                val result = LinkedHashMap<String, Long>()
+                querySnapshot.documents.forEach { doc ->
+                    val ts = doc.getTimestamp(
+                        "lastSeenAt",
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )?.toDate()?.time ?: System.currentTimeMillis()
+                    result[doc.id] = ts
+                }
+                result
+            }
+    }
+
+    suspend fun sendLobbyChatMessage(
+        senderName: String,
+        text: String
+    ): Result<Unit> {
+        val cleanText = text.trim().take(240)
+        if (cleanText.isEmpty()) return Result.success(Unit)
+        val messageId = "lmsg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "lobby_chat/$messageId"
+        return try {
+            val uid = requireUserId()
+            val payload = hashMapOf<String, Any>(
+                "senderUid" to uid,
+                "senderName" to senderName.trim().take(30).ifEmpty { "Người chơi" },
+                "text" to cleanText,
+                "channel" to "LOBBY",
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            lobbyChatCollection().document(messageId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeLobbyChatMessages(): Flow<List<ChatMessage>> {
+        requireUserId()
+        return lobbyChatCollection()
+            .whereEqualTo("channel", "LOBBY")
+            .snapshots()
+            .map { querySnapshot ->
+                querySnapshot.documents
+                    .mapNotNull { doc -> parseLobbyChatMessage(doc) }
+                    .sortedBy { it.timestampMs }
+                    .takeLast(100)
+            }
+    }
+
     // --- Serialization helpers ---
 
     private fun serializePlayers(players: List<PlayerView>): List<Map<String, Any>> {
@@ -729,6 +832,20 @@ class OnlinePokerRepository(
             audioBase64 = base64,
             durationMs = (doc.get("durationMs") as? Number)?.toInt() ?: 1500,
             timestampMs = timestampMs
+        )
+    }
+
+    private fun parseLobbyChatMessage(doc: DocumentSnapshot): ChatMessage? {
+        val text = doc.getString("text") ?: return null
+        val timestampMs = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.toDate()?.time ?: System.currentTimeMillis()
+        return ChatMessage(
+            id = doc.id,
+            senderId = doc.getString("senderUid") ?: "",
+            senderName = doc.getString("senderName") ?: "Người chơi",
+            text = text,
+            timestampMs = timestampMs,
+            isSystem = false
         )
     }
 }

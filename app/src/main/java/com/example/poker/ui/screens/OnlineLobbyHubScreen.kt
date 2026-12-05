@@ -1,7 +1,13 @@
 package com.example.poker.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Key
@@ -66,9 +74,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.poker.model.ChatMessage
 import com.example.poker.online.OnlineRoomListing
+import com.example.poker.ui.components.TableChatSheet
 import com.example.ui.theme.BrassGold
 import com.example.ui.theme.CrimsonBet
 import com.example.ui.theme.MintTeal
@@ -79,13 +90,27 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceVariant
 import com.example.ui.theme.OnBrassGold
 
+private val QUICK_LOBBY_PHRASES = listOf(
+    "Chào cả nhà!",
+    "Ai mở bàn Poker đi!",
+    "Làm ván Sâm nào!",
+    "Xin mã phòng với!",
+    "Đủ người chưa?",
+    "Vào bàn chơi thôi!"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnlineLobbyHubScreen(
+    currentUserId: String,
     userDisplayName: String,
     userEmail: String?,
     initialPlayerName: String,
     openRooms: List<OnlineRoomListing>,
+    onlineUsersCount: Int,
+    lobbyChatMessages: List<ChatMessage>,
+    unreadLobbyChatCount: Int,
+    isLobbyChatOpen: Boolean,
     isLoadingRooms: Boolean,
     isBusy: Boolean,
     errorMessage: String?,
@@ -93,7 +118,10 @@ fun OnlineLobbyHubScreen(
     onSignOut: () -> Unit,
     onCreateRoomClick: () -> Unit,
     onClearError: () -> Unit,
-    onJoinRoom: (roomCode: String, playerName: String, password: String) -> Unit
+    onJoinRoom: (roomCode: String, playerName: String, password: String) -> Unit,
+    onOpenLobbyChat: () -> Unit,
+    onCloseLobbyChat: () -> Unit,
+    onSendLobbyChat: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
 
@@ -187,6 +215,17 @@ fun OnlineLobbyHubScreen(
                             )
                         }
                     }
+                }
+
+                // Live online presence pill + Community lobby chat card
+                item {
+                    OnlineCommunityHeaderCard(
+                        onlineUsersCount = onlineUsersCount,
+                        recentMessages = lobbyChatMessages.takeLast(3),
+                        unreadCount = unreadLobbyChatCount,
+                        currentUserId = currentUserId,
+                        onOpenChat = onOpenLobbyChat
+                    )
                 }
 
                 // Quick actions: Create Online Room / Join by Room Code
@@ -388,6 +427,171 @@ fun OnlineLobbyHubScreen(
                 onJoinRoom(code, name, pwd)
             }
         )
+    }
+
+    if (isLobbyChatOpen) {
+        TableChatSheet(
+            messages = lobbyChatMessages,
+            selfPlayerId = currentUserId,
+            onSend = onSendLobbyChat,
+            onDismiss = onCloseLobbyChat,
+            title = "Phòng chat cộng đồng",
+            subtitle = "$onlineUsersCount người đang online • Sảnh chờ Android & Web",
+            emptyText = "Chưa có tin nhắn nào ngoài sảnh chờ. Hãy rủ mọi người mở bàn nhé!",
+            quickPhrases = QUICK_LOBBY_PHRASES
+        )
+    }
+}
+
+@Composable
+private fun OnlineCommunityHeaderCard(
+    onlineUsersCount: Int,
+    recentMessages: List<ChatMessage>,
+    unreadCount: Int,
+    currentUserId: String,
+    onOpenChat: () -> Unit
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "online_pulse")
+    val dotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot_alpha"
+    )
+
+    Card(
+        onClick = onOpenChat,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+        border = BorderStroke(1.dp, MintTeal.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("online_open_lobby_chat_button")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = MintTealContainer,
+                    shape = RoundedCornerShape(99.dp),
+                    border = BorderStroke(0.8.dp, MintTeal.copy(alpha = 0.55f)),
+                    modifier = Modifier.testTag("online_users_count_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(
+                                    color = MintTeal.copy(alpha = dotAlpha),
+                                    shape = CircleShape
+                                )
+                        )
+                        Text(
+                            text = "$onlineUsersCount người đang online",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = MintTeal
+                            )
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (unreadCount > 0) {
+                        Surface(
+                            color = CrimsonBet,
+                            shape = RoundedCornerShape(99.dp)
+                        ) {
+                            Text(
+                                text = if (unreadCount > 99) "99+" else "$unreadCount mới",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = null,
+                        tint = BrassGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Chat cộng đồng",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = BrassGold
+                        )
+                    )
+                }
+            }
+
+            Surface(
+                color = ObsidianSurfaceVariant.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (recentMessages.isEmpty()) {
+                        Text(
+                            text = "Chưa có tin nhắn sảnh chờ — Chạm để trò chuyện & rủ mở bàn cùng cộng đồng!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        recentMessages.forEach { msg ->
+                            val isMine = msg.senderId == currentUserId
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isMine) "Bạn:" else "${msg.senderName}:",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isMine) MintTeal else BrassGold
+                                    ),
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
