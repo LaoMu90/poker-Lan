@@ -598,6 +598,29 @@ class CafePokerWebApp {
       feed.scrollTop = prevScrollTop;
       this.updateLobbyChatJumpBtn();
     }
+    const clearBtn = document.getElementById("btn-clear-lobby-chat");
+    if (clearBtn) {
+      clearBtn.hidden = (this.state.lobbyChatMessages || []).length === 0;
+    }
+  }
+
+  async handleClearAllLobbyChat() {
+    if (!this.service.isLobbyAdmin()) return;
+    this.state.isBusy = true;
+    this.state.modal = null;
+    this.render();
+    try {
+      const deleted = await this.service.clearAllLobbyChatMessages();
+      this.state.isBusy = false;
+      this.showToast(
+        deleted > 0
+          ? `Đã xóa toàn bộ ${deleted} tin nhắn khu vực chat ngoài sảnh.`
+          : "Khu vực chat ngoài sảnh hiện đang trống."
+      );
+    } catch (err) {
+      this.state.isBusy = false;
+      this.showToast(`Không xóa được tin nhắn sảnh chờ: ${err?.message || "Lỗi quyền truy cập"}`);
+    }
   }
 
   async sendLobbyChatText(rawText) {
@@ -1829,9 +1852,18 @@ class CafePokerWebApp {
         ${errHtml}
 
         <div class="card lobby-chat-card">
-          <div class="row-between">
+          <div class="row-between" style="gap:8px;">
             <strong style="color:var(--gold);font-size:0.95rem;">💬 Phòng chat cộng đồng (Sảnh chờ)</strong>
-            <span class="pill mint" style="font-size:0.72rem;">Trượt lên xem tin cũ</span>
+            <div class="row" style="gap:6px;">
+              ${
+                this.service.isLobbyAdmin()
+                  ? `<button type="button" class="icon-btn danger" id="btn-clear-lobby-chat" style="padding:4px 9px;font-size:0.74rem;min-height:28px;" ${
+                      this.state.lobbyChatMessages.length === 0 ? "hidden" : ""
+                    } ${this.state.isBusy ? "disabled" : ""} title="Xóa hết tin nhắn khu vực chat ngoài sảnh">🗑 Xóa hết</button>`
+                  : ""
+              }
+              <span class="pill mint" style="font-size:0.72rem;">Trượt lên xem tin cũ</span>
+            </div>
           </div>
           <div class="lobby-chat-feed-wrap">
             <div class="lobby-chat-feed" id="lobby-chat-feed">
@@ -2749,6 +2781,23 @@ class CafePokerWebApp {
       `;
     }
 
+    if (m.type === "confirm_clear_lobby_chat") {
+      return `
+        <div class="modal-backdrop" id="modal-backdrop">
+          <div class="modal-card">
+            <h3 style="margin:0;color:var(--crimson);">🗑 Xóa hết tin nhắn sảnh chờ?</h3>
+            <p style="margin:0;font-size:0.88rem;color:var(--muted);line-height:1.5;">
+              Toàn bộ tin nhắn trong khu vực chat cộng đồng ngoài sảnh sẽ bị xóa vĩnh viễn cho tất cả người chơi trên Android và Web.
+            </p>
+            <div class="grid-2">
+              <button class="btn btn-surface" id="modal-cancel">Hủy</button>
+              <button class="btn btn-danger" id="modal-confirm-clear-lobby">Xóa hết</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return "";
   }
 
@@ -2878,6 +2927,12 @@ class CafePokerWebApp {
     on("btn-google-signin", "click", () => this.handleGoogleSignIn());
     on("btn-signout", "click", () => this.handleSignOut());
 
+    on("btn-clear-lobby-chat", "click", () => {
+      if (!this.service.isLobbyAdmin()) return;
+      this.state.modal = { type: "confirm_clear_lobby_chat" };
+      this.render();
+    });
+    on("modal-confirm-clear-lobby", "click", () => this.handleClearAllLobbyChat());
     on("lobby-chat-feed", "scroll", () => this.updateLobbyChatJumpBtn());
     on("btn-lobby-chat-jump", "click", () => {
       const feed = document.getElementById("lobby-chat-feed");

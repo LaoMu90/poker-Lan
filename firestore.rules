@@ -12,6 +12,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isLobbyAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email == 'hoangskytn@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -412,7 +418,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() &&
                        isValidId(messageId) &&
-                       request.auth.uid == existing().senderUid;
+                       (request.auth.uid == existing().senderUid || isLobbyAdmin());
     }
   }
 }

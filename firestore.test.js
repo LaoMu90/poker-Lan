@@ -617,5 +617,32 @@ describe("Cafe Poker Firestore Security Rules", () => {
     await assertFails(
       bobDb.collection("lobby_chat").doc("lobby_msg_1").update({ text: "Edited" })
     );
+
+    // Non-admin user cannot delete Bob's lobby chat message
+    await assertFails(
+      hostDb.collection("lobby_chat").doc("lobby_msg_1").delete()
+    );
+
+    // Unverified admin email cannot delete Bob's lobby chat message
+    const unverifiedAdminDb = testEnv
+      .authenticatedContext("admin_unverified", {
+        email: "hoangskytn@gmail.com",
+        email_verified: false,
+      })
+      .firestore();
+    await assertFails(
+      unverifiedAdminDb.collection("lobby_chat").doc("lobby_msg_1").delete()
+    );
+
+    // Verified admin email (hoangskytn@gmail.com) CAN delete Bob's lobby chat message
+    const verifiedAdminDb = testEnv
+      .authenticatedContext("admin_verified", {
+        email: "hoangskytn@gmail.com",
+        email_verified: true,
+      })
+      .firestore();
+    await assertSucceeds(
+      verifiedAdminDb.collection("lobby_chat").doc("lobby_msg_1").delete()
+    );
   });
 });

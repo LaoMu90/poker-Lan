@@ -17,6 +17,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  writeBatch,
   query,
   where,
   onSnapshot,
@@ -76,6 +77,11 @@ export class OnlineFirebaseService {
     const uid = this.auth.currentUser?.uid;
     if (!uid) throw new Error("Chưa đăng nhập tài khoản Google.");
     return uid;
+  }
+
+  isLobbyAdmin() {
+    const email = String(this.auth.currentUser?.email || "").trim().toLowerCase();
+    return email === LOBBY_ADMIN_EMAIL;
   }
 
   async handleRedirectOnLoad() {
@@ -655,6 +661,25 @@ export class OnlineFirebaseService {
     );
   }
 
+  async clearAllLobbyChatMessages() {
+    this.requireUid();
+    if (!this.isLobbyAdmin()) {
+      throw new Error("Tài khoản không có quyền xóa tin nhắn sảnh chờ.");
+    }
+    const q = query(this.lobbyChatCol(), where("channel", "==", "LOBBY"));
+    const snap = await getDocs(q);
+    if (snap.empty) return 0;
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = writeBatch(this.db);
+      for (const d of docs.slice(i, i + 400)) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+    }
+    return docs.length;
+  }
+
   _serializePlayers(players) {
     return (players || []).slice(0, 8).map((p) => ({
       id: String(p.id),
@@ -809,5 +834,6 @@ export class OnlineFirebaseService {
 
 export const ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 export const ONLINE_PRESENCE_TTL_MS = 90 * 1000;
+export const LOBBY_ADMIN_EMAIL = "hoangskytn@gmail.com";
 export const INACTIVITY_CLOSE_REASON =
   "Bàn chơi đã tự động giải tán do quá 5 phút không phát sinh hoạt động.";

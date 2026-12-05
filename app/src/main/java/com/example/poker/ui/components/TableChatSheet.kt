@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.poker.model.ChatMessage
 import com.example.ui.theme.BrassGold
+import com.example.ui.theme.CrimsonBet
 import com.example.ui.theme.MintTeal
 import com.example.ui.theme.MintTealContainer
 import com.example.ui.theme.MonoChipFamily
@@ -81,7 +83,8 @@ fun TableChatSheet(
     title: String? = null,
     subtitle: String = "Đồng bộ tức thời",
     emptyText: String = "Chưa có tin nhắn nào. Hãy gửi lời chào đến cả bàn!",
-    quickPhrases: List<String> = QUICK_POKER_PHRASES
+    quickPhrases: List<String> = QUICK_POKER_PHRASES,
+    onClearAllClick: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
@@ -128,14 +131,28 @@ fun TableChatSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("chat_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.cd_close)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onClearAllClick != null && messages.isNotEmpty()) {
+                        IconButton(
+                            onClick = onClearAllClick,
+                            modifier = Modifier.testTag("chat_clear_all_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = "Xóa hết tin nhắn sảnh chờ",
+                                tint = CrimsonBet
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("chat_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.cd_close)
+                        )
+                    }
                 }
             }
 

@@ -49,6 +49,7 @@ data class OnlinePokerUiState(
     val lobbyChatMessages: List<ChatMessage> = emptyList(),
     val unreadLobbyChatCount: Int = 0,
     val isLobbyChatOpen: Boolean = false,
+    val isLobbyAdmin: Boolean = false,
     val isHost: Boolean = false,
     val isBusy: Boolean = false,
     val snapshot: TableSnapshot? = null,
@@ -75,7 +76,8 @@ class OnlinePokerViewModel(
     private val _uiState = MutableStateFlow(
         OnlinePokerUiState(
             selectedGameType = initialGameType,
-            savedPlayerName = currentUserDisplayName
+            savedPlayerName = currentUserDisplayName,
+            isLobbyAdmin = repository.isCurrentUserLobbyAdmin()
         )
     )
     val uiState: StateFlow<OnlinePokerUiState> = _uiState.asStateFlow()
@@ -289,6 +291,37 @@ class OnlinePokerViewModel(
                     it.copy(errorMessage = "Không gửi được tin nhắn cộng đồng: ${e.localizedMessage ?: "Lỗi mạng"}")
                 }
             }
+        }
+    }
+
+    fun clearAllLobbyChat() {
+        if (!repository.isCurrentUserLobbyAdmin()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            val res = repository.clearAllLobbyChatMessages()
+            res.fold(
+                onSuccess = { deleted ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            unreadLobbyChatCount = 0,
+                            infoMessage = if (deleted > 0) {
+                                "Đã xóa toàn bộ $deleted tin nhắn khu vực chat ngoài sảnh."
+                            } else {
+                                "Khu vực chat ngoài sảnh hiện đang trống."
+                            }
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = "Không xóa được tin nhắn sảnh chờ: ${e.localizedMessage ?: "Lỗi quyền truy cập"}"
+                        )
+                    }
+                }
+            )
         }
     }
 

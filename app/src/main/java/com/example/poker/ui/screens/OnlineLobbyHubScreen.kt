@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -117,6 +118,7 @@ fun OnlineLobbyHubScreen(
     lobbyChatMessages: List<ChatMessage>,
     unreadLobbyChatCount: Int,
     isLobbyChatOpen: Boolean,
+    isLobbyAdmin: Boolean,
     isLoadingRooms: Boolean,
     isBusy: Boolean,
     errorMessage: String?,
@@ -127,11 +129,13 @@ fun OnlineLobbyHubScreen(
     onJoinRoom: (roomCode: String, playerName: String, password: String) -> Unit,
     onOpenLobbyChat: () -> Unit,
     onCloseLobbyChat: () -> Unit,
-    onSendLobbyChat: (String) -> Unit
+    onSendLobbyChat: (String) -> Unit,
+    onClearAllLobbyChat: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
     var showJoinByCodeDialog by remember { mutableStateOf(false) }
+    var showClearLobbyChatConfirm by remember { mutableStateOf(false) }
     var selectedRoom by remember { mutableStateOf<OnlineRoomListing?>(null) }
     var gameFilter by rememberSaveable { mutableStateOf("ALL") } // ALL | POKER | SAM_LOC
     var playerName by rememberSaveable(initialPlayerName) {
@@ -230,7 +234,10 @@ fun OnlineLobbyHubScreen(
                         messages = lobbyChatMessages,
                         unreadCount = unreadLobbyChatCount,
                         currentUserId = currentUserId,
-                        onOpenChat = onOpenLobbyChat
+                        isLobbyAdmin = isLobbyAdmin,
+                        isBusy = isBusy,
+                        onOpenChat = onOpenLobbyChat,
+                        onRequestClearAll = { showClearLobbyChatConfirm = true }
                     )
                 }
 
@@ -444,7 +451,48 @@ fun OnlineLobbyHubScreen(
             title = "Phòng chat cộng đồng",
             subtitle = "$onlineUsersCount người đang online • Sảnh chờ Android & Web",
             emptyText = "Chưa có tin nhắn nào ngoài sảnh chờ. Hãy rủ mọi người mở bàn nhé!",
-            quickPhrases = QUICK_LOBBY_PHRASES
+            quickPhrases = QUICK_LOBBY_PHRASES,
+            onClearAllClick = if (isLobbyAdmin) {
+                { showClearLobbyChatConfirm = true }
+            } else {
+                null
+            }
+        )
+    }
+
+    if (showClearLobbyChatConfirm && isLobbyAdmin) {
+        AlertDialog(
+            onDismissRequest = { showClearLobbyChatConfirm = false },
+            containerColor = ObsidianSurface,
+            title = { Text("Xóa hết tin nhắn sảnh chờ?", color = CrimsonBet) },
+            text = {
+                Text(
+                    text = "Toàn bộ tin nhắn trong khu vực chat cộng đồng ngoài sảnh sẽ bị xóa vĩnh viễn cho tất cả người chơi trên Android và Web.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearLobbyChatConfirm = false
+                        onClearAllLobbyChat()
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CrimsonBet,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.testTag("online_confirm_clear_lobby_chat_button")
+                ) {
+                    Text("Xóa hết")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLobbyChatConfirm = false }) {
+                    Text("Hủy")
+                }
+            }
         )
     }
 }
@@ -455,7 +503,10 @@ private fun OnlineCommunityHeaderCard(
     messages: List<ChatMessage>,
     unreadCount: Int,
     currentUserId: String,
-    onOpenChat: () -> Unit
+    isLobbyAdmin: Boolean,
+    isBusy: Boolean,
+    onOpenChat: () -> Unit,
+    onRequestClearAll: () -> Unit
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "online_pulse")
     val dotAlpha by pulseTransition.animateFloat(
@@ -522,46 +573,82 @@ private fun OnlineCommunityHeaderCard(
                     }
                 }
 
-                Surface(
-                    onClick = onOpenChat,
-                    color = BrassGold.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(99.dp),
-                    border = BorderStroke(0.8.dp, BrassGold.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("online_open_lobby_chat_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (unreadCount > 0) {
-                            Surface(
-                                color = CrimsonBet,
-                                shape = RoundedCornerShape(99.dp)
+                    if (isLobbyAdmin && messages.isNotEmpty()) {
+                        Surface(
+                            onClick = onRequestClearAll,
+                            enabled = !isBusy,
+                            color = CrimsonBet.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(99.dp),
+                            border = BorderStroke(0.8.dp, CrimsonBet.copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("online_clear_lobby_chat_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteSweep,
+                                    contentDescription = "Xóa hết tin nhắn sảnh chờ",
+                                    tint = CrimsonBet,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Text(
-                                    text = if (unreadCount > 99) "99+" else "$unreadCount",
-                                    style = MaterialTheme.typography.labelSmall.copy(
+                                    text = "Xóa hết",
+                                    style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        color = CrimsonBet
+                                    )
                                 )
                             }
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Chat,
-                            contentDescription = null,
-                            tint = BrassGold,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Nhắn tin",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = BrassGold
+                    }
+
+                    Surface(
+                        onClick = onOpenChat,
+                        color = BrassGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(99.dp),
+                        border = BorderStroke(0.8.dp, BrassGold.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("online_open_lobby_chat_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (unreadCount > 0) {
+                                Surface(
+                                    color = CrimsonBet,
+                                    shape = RoundedCornerShape(99.dp)
+                                ) {
+                                    Text(
+                                        text = if (unreadCount > 99) "99+" else "$unreadCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Chat,
+                                contentDescription = null,
+                                tint = BrassGold,
+                                modifier = Modifier.size(16.dp)
                             )
-                        )
+                            Text(
+                                text = "Nhắn tin",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrassGold
+                                )
+                            )
+                        }
                     }
                 }
             }

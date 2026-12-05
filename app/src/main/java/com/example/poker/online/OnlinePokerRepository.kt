@@ -24,9 +24,13 @@ class OnlinePokerRepository(
     companion object {
         const val ROOM_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000L
         const val ONLINE_PRESENCE_TTL_MS = 90 * 1000L
+        const val LOBBY_ADMIN_EMAIL = "hoangskytn@gmail.com"
         const val INACTIVITY_CLOSE_REASON =
             "Bàn chơi đã tự động giải tán do quá 5 phút không phát sinh hoạt động."
     }
+
+    fun isCurrentUserLobbyAdmin(): Boolean =
+        auth.currentUser?.email?.equals(LOBBY_ADMIN_EMAIL, ignoreCase = true) == true
 
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("Chưa đăng nhập tài khoản Google.")
@@ -571,6 +575,33 @@ class OnlinePokerRepository(
                     .sortedBy { it.timestampMs }
                     .takeLast(100)
             }
+    }
+
+    suspend fun clearAllLobbyChatMessages(): Result<Int> {
+        val path = "lobby_chat"
+        return try {
+            requireUserId()
+            if (!isCurrentUserLobbyAdmin()) {
+                return Result.failure(IllegalAccessException("Tài khoản không có quyền xóa tin nhắn sảnh chờ."))
+            }
+            val snapshot = lobbyChatCollection()
+                .whereEqualTo("channel", "LOBBY")
+                .get()
+                .await()
+            val docs = snapshot.documents
+            if (docs.isEmpty()) return Result.success(0)
+            docs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+            }
+            Result.success(docs.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
     }
 
     // --- Serialization helpers ---

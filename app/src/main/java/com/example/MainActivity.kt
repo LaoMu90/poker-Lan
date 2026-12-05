@@ -179,6 +179,7 @@ private fun OnlineAuthenticatedFlow(
                     lobbyChatMessages = uiState.lobbyChatMessages,
                     unreadLobbyChatCount = uiState.unreadLobbyChatCount,
                     isLobbyChatOpen = uiState.isLobbyChatOpen,
+                    isLobbyAdmin = uiState.isLobbyAdmin,
                     isLoadingRooms = uiState.isLoadingRooms,
                     isBusy = uiState.isBusy,
                     errorMessage = uiState.errorMessage,
@@ -194,7 +195,8 @@ private fun OnlineAuthenticatedFlow(
                     onJoinRoom = onlineViewModel::joinOnlineRoom,
                     onOpenLobbyChat = { onlineViewModel.setLobbyChatOpen(true) },
                     onCloseLobbyChat = { onlineViewModel.setLobbyChatOpen(false) },
-                    onSendLobbyChat = onlineViewModel::sendLobbyChat
+                    onSendLobbyChat = onlineViewModel::sendLobbyChat,
+                    onClearAllLobbyChat = onlineViewModel::clearAllLobbyChat
                 )
             }
 
